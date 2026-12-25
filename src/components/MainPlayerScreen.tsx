@@ -213,8 +213,8 @@ export default function MainPlayerScreen({
         backgroundImage: `radial-gradient(90vw 55vh at 50% 10%, ${artTheme.primaryAccent}44, transparent 70%), radial-gradient(75vw 50vh at 80% 90%, ${artTheme.secondaryAccent}24, transparent 70%)`,
       }}
     >
-      {/* Top Bar — symmetric left/right slots keep the pill strip centered */}
-      <div className="mx-auto grid w-full max-w-4xl grid-cols-[52px_1fr_52px] items-center gap-2 px-4 pt-4 pb-2">
+      {/* Top Bar — symmetric 44px left/right slots keep the natural-width pill strip dead center */}
+      <div className="mx-auto grid w-full max-w-4xl grid-cols-[44px_1fr_44px] items-center gap-1.5 px-3.5 pt-4 pb-2 sm:px-4 sm:gap-2">
         <button
           type="button"
           onClick={onClose}
@@ -224,28 +224,26 @@ export default function MainPlayerScreen({
           <ChevronDown className="h-5 w-5" />
         </button>
 
-        {/* Symmetric Centered Pill Tabs (Now Playing · Lyrics · Queue) */}
-        <div
-          className={`mx-auto grid w-full max-w-[300px] items-center gap-1 rounded-full bg-black/45 p-1 backdrop-blur-md ${
-            lyricsEnabled ? "grid-cols-3" : "grid-cols-2 max-w-[210px]"
-          }`}
-        >
-          {[
-            { id: "player" as const, label: "Now Playing" },
-            ...(lyricsEnabled ? [{ id: "lyrics" as const, label: "Lyrics" }] : []),
-            { id: "queue" as const, label: `Queue (${queue.length})` },
-          ].map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setTab(t.id)}
-              className={`rounded-full px-2.5 py-1.5 text-center text-[11px] font-bold whitespace-nowrap transition ${
-                visibleTab === t.id ? "bg-white text-black shadow-sm" : "text-white/75 hover:text-white"
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
+        {/* Centered Pill Tabs (Now Playing · Lyrics · Queue) */}
+        <div className="flex min-w-0 justify-center">
+          <div className="inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-full bg-black/45 p-1 backdrop-blur-md [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            {[
+              { id: "player" as const, label: "Now Playing" },
+              ...(lyricsEnabled ? [{ id: "lyrics" as const, label: "Lyrics" }] : []),
+              { id: "queue" as const, label: `Queue (${queue.length})` },
+            ].map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setTab(t.id)}
+                className={`shrink-0 rounded-full px-2.5 py-1.5 text-[10.5px] font-bold whitespace-nowrap transition sm:px-3.5 sm:text-[11px] ${
+                  visibleTab === t.id ? "bg-white text-black shadow-sm" : "text-white/75 hover:text-white"
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
         </div>
 
         <button
@@ -258,7 +256,7 @@ export default function MainPlayerScreen({
         >
           <Timer className="h-4 w-4 shrink-0" />
           {sleepRemainingSec !== null && (
-            <span className="text-[11px]">{Math.ceil(sleepRemainingSec / 60)}m</span>
+            <span className="text-[10px]">{Math.ceil(sleepRemainingSec / 60)}m</span>
           )}
         </button>
       </div>
