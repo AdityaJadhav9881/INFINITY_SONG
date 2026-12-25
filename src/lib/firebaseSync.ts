@@ -2,11 +2,15 @@
 
 import { getApp, getApps, initializeApp, type FirebaseApp } from "firebase/app";
 import {
+  createUserWithEmailAndPassword,
   getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updateProfile,
   type User,
 } from "firebase/auth";
 import {
@@ -68,6 +72,10 @@ export function isFirebaseConfigured(): boolean {
   return Boolean(readFirebaseWebConfig());
 }
 
+export function getFirebaseProjectIdClient(): string {
+  return readFirebaseWebConfig()?.projectId || "";
+}
+
 export function saveCustomFirebaseConfig(cfg: Record<string, string> | null): void {
   if (typeof window === "undefined") return;
   if (!cfg) {
@@ -107,6 +115,48 @@ export async function signInCloudGoogle(): Promise<User | null> {
   const auth = getAuth(fb.app);
   const res = await signInWithPopup(auth, new GoogleAuthProvider());
   return res.user;
+}
+
+export async function signInCloudEmail(email: string, password: string): Promise<User | null> {
+  const fb = ensureFirebase();
+  if (!fb) throw new Error("Firebase web config is not configured yet.");
+  const auth = getAuth(fb.app);
+  const res = await signInWithEmailAndPassword(auth, email.trim(), password);
+  return res.user;
+}
+
+export async function signUpCloudEmail(
+  email: string,
+  password: string,
+  displayName?: string,
+): Promise<User | null> {
+  const fb = ensureFirebase();
+  if (!fb) throw new Error("Firebase web config is not configured yet.");
+  const auth = getAuth(fb.app);
+  const res = await createUserWithEmailAndPassword(auth, email.trim(), password);
+  if (displayName?.trim() && res.user) {
+    await updateProfile(res.user, { displayName: displayName.trim().slice(0, 60) }).catch(() => {});
+  }
+  return res.user;
+}
+
+export async function resetCloudPassword(email: string): Promise<void> {
+  const fb = ensureFirebase();
+  if (!fb) throw new Error("Firebase web config is not configured yet.");
+  const auth = getAuth(fb.app);
+  await sendPasswordResetEmail(auth, email.trim());
+}
+
+export async function getCloudIdToken(): Promise<string | null> {
+  const fb = ensureFirebase();
+  if (!fb) return null;
+  const user = getAuth(fb.app).currentUser;
+  if (!user) return null;
+  try {
+    return await user.getIdToken();
+  } catch {
+    return null;
+  }
 }
 
 export async function signOutCloud(): Promise<void> {

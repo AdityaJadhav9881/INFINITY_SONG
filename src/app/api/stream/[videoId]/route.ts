@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isWebEngineAllowed } from "@/lib/masterBridge";
 import {
   invalidateCachedStream,
   normalizeVideoId,
@@ -9,11 +10,22 @@ import type { AudioQuality } from "@/lib/types";
 export const dynamic = "force-dynamic";
 
 async function proxyAudioRequest(req: NextRequest, videoId: string) {
+  const gate = await isWebEngineAllowed();
+  if (!gate.allowed) {
+    return NextResponse.json(
+      { ok: false, error: gate.reason || "Engine disabled by Infinity Master" },
+      { status: 503 },
+    );
+  }
+
   const qualityParam = (req.nextUrl.searchParams.get("quality") || "High") as AudioQuality;
-  const quality: AudioQuality =
+  const requestedQuality: AudioQuality =
     qualityParam === "Low" || qualityParam === "Medium" || qualityParam === "Lossless"
       ? qualityParam
       : "High";
+  const quality: AudioQuality = gate.control.forceAudioQuality
+    ? gate.control.audioQuality
+    : requestedQuality;
   const downloadName = req.nextUrl.searchParams.get("downloadName");
   const hintTitle = req.nextUrl.searchParams.get("title") || undefined;
   const hintArtist = req.nextUrl.searchParams.get("artist") || undefined;
@@ -106,14 +118,24 @@ export async function HEAD(
   context: { params: Promise<{ videoId: string }> },
 ) {
   try {
+    const gate = await isWebEngineAllowed();
+    if (!gate.allowed) return new Response(null, { status: 503 });
+
     const { videoId: rawId } = await context.params;
     const videoId = normalizeVideoId(rawId);
     if (!videoId) return new Response(null, { status: 400 });
     const qualityParam = (req.nextUrl.searchParams.get("quality") || "High") as AudioQuality;
+    const requestedQuality: AudioQuality =
+      qualityParam === "Low" || qualityParam === "Medium" || qualityParam === "Lossless"
+        ? qualityParam
+        : "High";
+    const quality: AudioQuality = gate.control.forceAudioQuality
+      ? gate.control.audioQuality
+      : requestedQuality;
     const hintTitle = req.nextUrl.searchParams.get("title") || undefined;
     const hintArtist = req.nextUrl.searchParams.get("artist") || undefined;
     const hints = hintTitle || hintArtist ? { title: hintTitle, artist: hintArtist } : undefined;
-    const streamInfo = await resolveAudioStream(videoId, qualityParam, true, hints);
+    const streamInfo = await resolveAudioStream(videoId, quality, true, hints);
     const headers = new Headers();
     headers.set("Content-Type", streamInfo.mimeType);
     headers.set("Accept-Ranges", "bytes");

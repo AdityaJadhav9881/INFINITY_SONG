@@ -36,7 +36,7 @@ const LANGUAGES = [
 ];
 
 export default function OnboardingScreen() {
-  const { preferences, updatePreferences, pushNotification } = useMusic();
+  const { preferences, updatePreferences, pushNotification, refreshMasterState } = useMusic();
   const [step, setStep] = useState(0);
   const [name, setName] = useState(preferences.userName || "");
   const [hear, setHear] = useState(preferences.howDidYouHear || "");
@@ -68,6 +68,7 @@ export default function OnboardingScreen() {
         searchLanguages: langs,
         onboardingDone: true,
       });
+      void refreshMasterState();
     } catch (err) {
       pushNotification(
         "Save Preferences Failed",

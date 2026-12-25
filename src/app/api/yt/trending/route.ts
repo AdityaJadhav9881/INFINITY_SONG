@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isWebEngineAllowed } from "@/lib/masterBridge";
 import { searchMusic } from "@/lib/ytEngine";
 import type { SearchResultItem } from "@/lib/types";
 
@@ -8,6 +9,13 @@ const BLOCKED_TERMS = ["compilation", "mashup", "jukebox", "various artists", "k
 
 export async function GET(req: NextRequest) {
   try {
+    const gate = await isWebEngineAllowed();
+    if (!gate.allowed) {
+      return NextResponse.json(
+        { ok: false, error: gate.reason || "Engine disabled", results: [] },
+        { status: 503 },
+      );
+    }
     const langsParam = req.nextUrl.searchParams.get("langs") || "English";
     const langs = langsParam.split(",").map((s) => s.trim()).filter(Boolean);
     const year = new Date().getFullYear();

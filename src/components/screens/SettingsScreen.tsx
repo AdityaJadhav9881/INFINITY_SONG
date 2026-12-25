@@ -41,6 +41,11 @@ export default function SettingsScreen() {
     exportBackup,
     importBackup,
     pushNotification,
+    webControl,
+    effectiveAudioQuality,
+    isFeatureEnabled,
+    masterConnected,
+    refreshMasterState,
   } = useMusic();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -183,7 +188,7 @@ export default function SettingsScreen() {
               </button>
               <button
                 type="button"
-                disabled={selfHealing}
+                disabled={selfHealing || !isFeatureEnabled("self_heal")}
                 onClick={() => void triggerSelfHeal()}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--mf-accent)] px-3.5 py-1.5 text-xs font-extrabold text-white disabled:opacity-60"
               >
@@ -192,7 +197,7 @@ export default function SettingsScreen() {
                 ) : (
                   <RefreshCw className="h-3.5 w-3.5" />
                 )}
-                Self-Heal from YT Repo
+                {isFeatureEnabled("self_heal") ? "Self-Heal from YT Repo" : "Paused by Master"}
               </button>
             </div>
           </div>
@@ -235,14 +240,17 @@ export default function SettingsScreen() {
             <div>
               <p className="text-xs font-bold">Stream & Download Quality</p>
               <p className="text-[11px] text-[var(--mf-text-secondary)]">
-                Controls bitrate/itag ranking
+                {webControl.forceAudioQuality
+                  ? `Locked to ${effectiveAudioQuality} by Infinity Master`
+                  : "Controls bitrate/itag ranking"}
               </p>
             </div>
             <select
               aria-label="Stream and download audio quality"
-              value={preferences.audioQuality}
+              disabled={webControl.forceAudioQuality}
+              value={effectiveAudioQuality}
               onChange={(e) => void updatePreferences({ audioQuality: e.target.value as AudioQuality })}
-              className="rounded-xl border border-[var(--mf-border)] bg-[var(--mf-dialog)] px-3 py-1.5 text-xs font-bold outline-none"
+              className="rounded-xl border border-[var(--mf-border)] bg-[var(--mf-dialog)] px-3 py-1.5 text-xs font-bold outline-none disabled:opacity-60"
             >
               <option value="Low">Low (~50k Data Saver)</option>
               <option value="Medium">Medium (128k AAC)</option>
@@ -255,15 +263,18 @@ export default function SettingsScreen() {
             <div>
               <p className="text-xs font-bold">5-Band Equalizer Preset</p>
               <p className="text-[11px] text-[var(--mf-text-secondary)]">
-                Real-time Web Audio filter curve
+                {isFeatureEnabled("equalizer")
+                  ? "Real-time Web Audio filter curve"
+                  : "Equalizer disabled by Infinity Master"}
               </p>
             </div>
             <select
+              disabled={!isFeatureEnabled("equalizer")}
               value={preferences.equalizerPreset}
               onChange={(e) =>
                 void updatePreferences({ equalizerPreset: e.target.value as EqualizerPresetName })
               }
-              className="rounded-xl border border-[var(--mf-border)] bg-[var(--mf-dialog)] px-3 py-1.5 text-xs font-bold outline-none"
+              className="rounded-xl border border-[var(--mf-border)] bg-[var(--mf-dialog)] px-3 py-1.5 text-xs font-bold outline-none disabled:opacity-60"
             >
               {(Object.keys(EQ_PRESETS) as EqualizerPresetName[]).map((k) => (
                 <option key={k} value={k}>
@@ -342,55 +353,77 @@ export default function SettingsScreen() {
         </div>
       </section>
 
-      {/* Firebase Cross-Device Sync & Backup/Restore */}
+      {/* Firebase Cross-Device Sync & Infinity Master Status */}
       <section className="space-y-2.5">
-        <div className="flex items-center gap-2 text-xs font-bold tracking-wider text-[var(--mf-text-secondary)] uppercase">
-          <Cloud className="h-4 w-4 text-[var(--mf-accent)]" />
-          <span>Firebase Sync & Backup</span>
+        <div className="flex items-center justify-between gap-2 text-xs font-bold tracking-wider text-[var(--mf-text-secondary)] uppercase">
+          <div className="flex items-center gap-2">
+            <Cloud className="h-4 w-4 text-[var(--mf-accent)]" />
+            <span>Account, Cloud Sync &amp; Master</span>
+          </div>
+          <span
+            className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+              masterConnected
+                ? "bg-emerald-500/15 text-emerald-400"
+                : "bg-amber-500/15 text-amber-300"
+            }`}
+          >
+            {masterConnected ? "Master Connected" : "Master Standby"}
+          </span>
         </div>
         <div className="mf-glass space-y-3 rounded-3xl p-4">
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-white/5 p-3">
             <div>
               <p className="text-xs font-bold">
                 {cloudUser
-                  ? `Synced as ${cloudUser.displayName || cloudUser.email}`
+                  ? `Signed in as ${cloudUser.displayName || cloudUser.email}`
                   : firebaseConfigured
                     ? "Sign in with Google for cross-device sync"
                     : "IndexedDB Offline-First Active"}
               </p>
               <p className="text-[11px] text-[var(--mf-text-secondary)]">
-                {firebaseConfigured
-                  ? "Firestore library, playlists & favorites mirror live"
-                  : "Optional: attach Firebase Web Config JSON to enable Google Firestore sync"}
+                {cloudUser
+                  ? `${cloudUser.email || cloudUser.uid} · Live Firestore sync active`
+                  : firebaseConfigured
+                    ? "Firestore library, playlists & favorites mirror live"
+                    : "Optional: attach Firebase Web Config JSON to enable Google Firestore sync"}
               </p>
             </div>
-            {firebaseConfigured ? (
-              cloudUser ? (
-                <button
-                  type="button"
-                  onClick={() => void signOutGoogle()}
-                  className="inline-flex items-center gap-1 rounded-xl border border-[var(--mf-border)] px-3 py-1.5 text-xs font-bold"
-                >
-                  <LogOut className="h-3.5 w-3.5" /> Sign Out
-                </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void refreshMasterState()}
+                className="rounded-xl border border-[var(--mf-border)] px-3 py-1.5 text-xs font-bold hover:bg-white/10"
+              >
+                Sync Master
+              </button>
+              {firebaseConfigured ? (
+                cloudUser ? (
+                  <button
+                    type="button"
+                    onClick={() => void signOutGoogle()}
+                    className="inline-flex items-center gap-1 rounded-xl border border-[var(--mf-border)] px-3 py-1.5 text-xs font-bold"
+                  >
+                    <LogOut className="h-3.5 w-3.5" /> Sign Out
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void signInWithGoogle()}
+                    className="rounded-xl bg-[var(--mf-accent)] px-3.5 py-1.5 text-xs font-bold text-white"
+                  >
+                    Sign In Google
+                  </button>
+                )
               ) : (
                 <button
                   type="button"
-                  onClick={() => void signInWithGoogle()}
-                  className="rounded-xl bg-[var(--mf-accent)] px-3.5 py-1.5 text-xs font-bold text-white"
+                  onClick={() => setFbConfigOpen((v) => !v)}
+                  className="rounded-xl border border-[var(--mf-border)] px-3 py-1.5 text-xs font-bold"
                 >
-                  Sign In Google
+                  Add Firebase Config
                 </button>
-              )
-            ) : (
-              <button
-                type="button"
-                onClick={() => setFbConfigOpen((v) => !v)}
-                className="rounded-xl border border-[var(--mf-border)] px-3 py-1.5 text-xs font-bold"
-              >
-                Add Firebase Config
-              </button>
-            )}
+              )}
+            </div>
           </div>
 
           {fbConfigOpen && (

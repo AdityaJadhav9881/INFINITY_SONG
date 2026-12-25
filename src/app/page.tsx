@@ -2,7 +2,13 @@
 
 import { useState } from "react";
 import { useMusic } from "@/context/MusicContext";
+import LoginScreen from "@/components/LoginScreen";
 import MainPlayerScreen from "@/components/MainPlayerScreen";
+import {
+  AccessRevokedScreen,
+  ForceUpdateScreen,
+  MaintenanceScreen,
+} from "@/components/MasterGateScreens";
 import MiniPlayer from "@/components/MiniPlayer";
 import NavigationShell from "@/components/NavigationShell";
 import OnboardingScreen from "@/components/OnboardingScreen";
@@ -21,8 +27,32 @@ import SettingsScreen from "@/components/screens/SettingsScreen";
 import TimeMachineScreen from "@/components/screens/TimeMachineScreen";
 import type { NavTab, SearchResultItem, Track } from "@/lib/types";
 
+const CLIENT_APP_VERSION = "2.0.0";
+
+function isVersionOlder(current: string, minRequired: string): boolean {
+  const c = current.split(".").map((n) => parseInt(n, 10) || 0);
+  const m = minRequired.split(".").map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(c.length, m.length);
+  for (let i = 0; i < len; i++) {
+    const cv = c[i] ?? 0;
+    const mv = m[i] ?? 0;
+    if (cv < mv) return true;
+    if (cv > mv) return false;
+  }
+  return false;
+}
+
 export default function InfinityStreamPage() {
-  const { hydrated, preferences, currentTrack } = useMusic();
+  const {
+    hydrated,
+    authReady,
+    cloudUser,
+    webControl,
+    masterDisabled,
+    isFeatureEnabled,
+    preferences,
+    currentTrack,
+  } = useMusic();
 
   const [splashDone, setSplashDone] = useState(false);
   const [activeTab, setActiveTab] = useState<NavTab>("home");
@@ -50,16 +80,54 @@ export default function InfinityStreamPage() {
     }
   };
 
+  const visibleTab: NavTab =
+    (activeTab === "downloads" && !isFeatureEnabled("downloads")) ||
+    (activeTab === "timemachine" && !isFeatureEnabled("timemachine")) ||
+    (activeTab === "galaxy" && !isFeatureEnabled("music_galaxy"))
+      ? "home"
+      : activeTab;
+
+  const updateRequired = isVersionOlder(CLIENT_APP_VERSION, webControl.minSupportedVersion || "2.0.0");
+  const authBlocked = webControl.requireLogin && authReady && !cloudUser;
+  const authPending = webControl.requireLogin && !authReady;
+
   return (
     <div className="relative min-h-dvh">
       <div className="mf-aura-backdrop" />
 
       {!splashDone && <SplashOverlay onDone={() => setSplashDone(true)} />}
 
-      {hydrated && !preferences.onboardingDone && <OnboardingScreen />}
+      {masterDisabled && <AccessRevokedScreen />}
+      {!masterDisabled && webControl.maintenanceMode && <MaintenanceScreen />}
+      {!masterDisabled && !webControl.maintenanceMode && updateRequired && (
+        <ForceUpdateScreen minVersion={webControl.minSupportedVersion} />
+      )}
+      {!masterDisabled && !webControl.maintenanceMode && !updateRequired && authBlocked && (
+        <LoginScreen />
+      )}
+      {!masterDisabled &&
+        !webControl.maintenanceMode &&
+        !updateRequired &&
+        authPending &&
+        splashDone && (
+          <div className="fixed inset-0 z-[72] flex items-center justify-center bg-[var(--mf-bg)]">
+            <div className="mf-aura-backdrop" />
+            <div className="mf-glass relative z-10 rounded-3xl px-6 py-4 text-xs font-bold text-[var(--mf-text-secondary)]">
+              Checking account session…
+            </div>
+          </div>
+        )}
+
+      {hydrated &&
+        !preferences.onboardingDone &&
+        !masterDisabled &&
+        !webControl.maintenanceMode &&
+        !updateRequired &&
+        !authBlocked &&
+        !authPending && <OnboardingScreen />}
 
       <NavigationShell
-        activeTab={activeTab}
+        activeTab={visibleTab}
         onSelectTab={(tab) => navigateTo(tab)}
       />
 
@@ -70,7 +138,7 @@ export default function InfinityStreamPage() {
           modals correctly paint above the chrome. */}
       <div className="relative md:pl-[268px]">
         <main className="mx-auto max-w-7xl px-4 pt-4 sm:px-6 md:pt-5">
-        {activeTab === "home" && (
+        {visibleTab === "home" && (
           <HomeScreen
             onNavigate={navigateTo}
             onOpenPlaylist={(pid) => {
@@ -85,7 +153,7 @@ export default function InfinityStreamPage() {
           />
         )}
 
-        {activeTab === "search" && (
+        {visibleTab === "search" && (
           <SearchScreen
             initialQuery={searchQueryTrigger}
             externalBrowse={externalBrowse}
@@ -94,7 +162,7 @@ export default function InfinityStreamPage() {
           />
         )}
 
-        {activeTab === "library" && (
+        {visibleTab === "library" && (
           <LibraryScreen
             initialFilter={libraryFilterPreset}
             selectedPlaylistId={selectedPlaylistId}
@@ -104,10 +172,10 @@ export default function InfinityStreamPage() {
           />
         )}
 
-        {activeTab === "downloads" && <DownloadsScreen />}
-        {activeTab === "timemachine" && <TimeMachineScreen />}
-        {activeTab === "galaxy" && <MusicGalaxyScreen />}
-        {activeTab === "settings" && <SettingsScreen />}
+        {visibleTab === "downloads" && <DownloadsScreen />}
+        {visibleTab === "timemachine" && <TimeMachineScreen />}
+        {visibleTab === "galaxy" && <MusicGalaxyScreen />}
+        {visibleTab === "settings" && <SettingsScreen />}
         </main>
       </div>
 

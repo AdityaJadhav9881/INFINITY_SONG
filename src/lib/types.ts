@@ -171,3 +171,29 @@ export interface EngineDiagnostics {
   botHealTriggeredCount: number;
   cacheEntries: number;
 }
+
+export type WebAnnouncementLevel = "info" | "warning" | "critical";
+
+export interface WebFeatureFlag {
+  key: string;
+  enabled: boolean;
+  description: string;
+}
+
+export interface WebControlState {
+  maintenanceMode: boolean;
+  maintenanceMessage: string;
+  announcement: string;
+  announcementLevel: WebAnnouncementLevel;
+  requireLogin: boolean;
+  allowSignup: boolean;
+  featureFlags: WebFeatureFlag[];
+  audioQuality: AudioQuality;
+  forceAudioQuality: boolean;
+  engineEnabled: boolean;
+  analyticsEnabled: boolean;
+  blockedMessage: string;
+  minSupportedVersion: string;
+  updatedAt: string | null;
+  updatedBy: string | null;
+}

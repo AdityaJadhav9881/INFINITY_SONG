@@ -228,6 +228,7 @@ export function SongContextMenu({
     toggleFavorite,
     downloadTrackOffline,
     pushNotification,
+    isFeatureEnabled,
   } = useMusic();
 
   if (!track) return null;
@@ -262,11 +263,15 @@ export function SongContextMenu({
       icon: ListMusic,
       onClick: () => onAddToPlaylist(track),
     },
-    {
-      label: "Download Offline (.m4a)",
-      icon: Download,
-      onClick: () => void downloadTrackOffline(track),
-    },
+    ...(isFeatureEnabled("downloads")
+      ? [
+          {
+            label: "Download Offline (.m4a)",
+            icon: Download,
+            onClick: () => void downloadTrackOffline(track),
+          },
+        ]
+      : []),
     ...(artistBrowseId && onBrowseArtist
       ? [
           {

@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
   Bell,
   ChevronRight,
   Clock,
@@ -9,6 +10,7 @@ import {
   CloudOff,
   Flame,
   Heart,
+  Megaphone,
   MoreVertical,
   Music2,
   Orbit,
@@ -105,6 +107,8 @@ export default function HomeScreen({
     installPwa,
     playTrack,
     playQueue,
+    webControl,
+    isFeatureEnabled,
   } = useMusic();
 
   const [trending, setTrending] = useState<SearchResultItem[]>([]);
@@ -244,22 +248,26 @@ export default function HomeScreen({
               <Smartphone className="h-3.5 w-3.5" /> Install
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => onNavigate("timemachine")}
-            className="mf-glass flex h-10 w-10 items-center justify-center rounded-full text-[var(--mf-text-secondary)] transition hover:text-[var(--mf-text)] md:hidden"
-            title="Time Machine"
-          >
-            <Clock className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate("galaxy")}
-            className="mf-glass flex h-10 w-10 items-center justify-center rounded-full text-[var(--mf-text-secondary)] transition hover:text-[var(--mf-text)] md:hidden"
-            title="Music Galaxy"
-          >
-            <Orbit className="h-4 w-4" />
-          </button>
+          {isFeatureEnabled("timemachine") && (
+            <button
+              type="button"
+              onClick={() => onNavigate("timemachine")}
+              className="mf-glass flex h-10 w-10 items-center justify-center rounded-full text-[var(--mf-text-secondary)] transition hover:text-[var(--mf-text)] md:hidden"
+              title="Time Machine"
+            >
+              <Clock className="h-4 w-4" />
+            </button>
+          )}
+          {isFeatureEnabled("music_galaxy") && (
+            <button
+              type="button"
+              onClick={() => onNavigate("galaxy")}
+              className="mf-glass flex h-10 w-10 items-center justify-center rounded-full text-[var(--mf-text-secondary)] transition hover:text-[var(--mf-text)] md:hidden"
+              title="Music Galaxy"
+            >
+              <Orbit className="h-4 w-4" />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setShowNotifs(true)}
@@ -292,8 +300,32 @@ export default function HomeScreen({
         </div>
       )}
 
-      {/* Quick Actions 2x2 Grid */}
-      <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      {webControl.announcement.trim().length > 0 && (
+        <div
+          className={`mf-glass flex items-center gap-3 rounded-2xl px-4 py-3 text-xs font-semibold ${
+            webControl.announcementLevel === "critical"
+              ? "border-rose-500/40 bg-rose-500/15 text-rose-300"
+              : webControl.announcementLevel === "warning"
+                ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                : "border-cyan-500/35 bg-cyan-500/10 text-cyan-200"
+          }`}
+        >
+          {webControl.announcementLevel === "critical" ||
+          webControl.announcementLevel === "warning" ? (
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+          ) : (
+            <Megaphone className="h-4 w-4 shrink-0" />
+          )}
+          <span className="leading-relaxed">{webControl.announcement}</span>
+        </div>
+      )}
+
+      {/* Quick Actions Grid */}
+      <section
+        className={`grid grid-cols-2 gap-3 ${
+          isFeatureEnabled("downloads") ? "lg:grid-cols-4" : "lg:grid-cols-3"
+        }`}
+      >
         {[
           {
             title: "Search",
@@ -316,13 +348,17 @@ export default function HomeScreen({
             accent: "text-[var(--mf-accent)] bg-[var(--mf-accent)]/15",
             onClick: () => onNavigate("library"),
           },
-          {
-            title: "Downloads",
-            subtitle: `${offlineTracks.length} offline tracks`,
-            icon: CloudDownload,
-            accent: "text-cyan-400 bg-cyan-500/15",
-            onClick: () => onNavigate("downloads"),
-          },
+          ...(isFeatureEnabled("downloads")
+            ? [
+                {
+                  title: "Downloads",
+                  subtitle: `${offlineTracks.length} offline tracks`,
+                  icon: CloudDownload,
+                  accent: "text-cyan-400 bg-cyan-500/15",
+                  onClick: () => onNavigate("downloads"),
+                },
+              ]
+            : []),
         ].map((card) => (
           <button
             key={card.title}

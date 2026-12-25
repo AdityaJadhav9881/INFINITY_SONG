@@ -17,11 +17,16 @@ import {
   loadInitialLibrarySnapshot,
 } from "@/lib/indexedDbStore";
 import {
+  getCloudIdToken,
+  getFirebaseProjectIdClient,
   isFirebaseConfigured,
   observeCloudAuth,
   pushCloudLibrarySnapshot,
+  resetCloudPassword,
+  signInCloudEmail,
   signInCloudGoogle,
   signOutCloud,
+  signUpCloudEmail,
   subscribeCloudLibrary,
 } from "@/lib/firebaseSync";
 import type {
@@ -37,7 +42,65 @@ import type {
   SearchResultItem,
   Track,
   UserPreferences,
+  WebControlState,
 } from "@/lib/types";
+
+const DEVICE_ID_KEY = "infinity_stream_device_id_v1";
+const CLIENT_WEB_APP_VERSION = "2.0.0";
+
+const DEFAULT_CLIENT_WEB_CONTROL: WebControlState = {
+  maintenanceMode: false,
+  maintenanceMessage: "We're doing some maintenance. Check back in a few minutes.",
+  announcement: "",
+  announcementLevel: "info",
+  requireLogin: true,
+  allowSignup: true,
+  featureFlags: [
+    { key: "downloads", enabled: true, description: "Offline browser downloads" },
+    { key: "lyrics", enabled: true, description: "Synced & plain lyrics panel" },
+    { key: "timemachine", enabled: true, description: "Time Machine timeline" },
+    { key: "music_galaxy", enabled: true, description: "2D interactive Music Galaxy" },
+    { key: "equalizer", enabled: true, description: "5-Band EQ & Skip Silence" },
+    { key: "self_heal", enabled: true, description: "YT Repo Self-Heal trigger" },
+    { key: "infinite_mix", enabled: true, description: "Automatic Up-Next radio queue" },
+  ],
+  audioQuality: "High",
+  forceAudioQuality: false,
+  engineEnabled: true,
+  analyticsEnabled: true,
+  blockedMessage:
+    "Your account or device has been disabled by an administrator. Contact support for help.",
+  minSupportedVersion: "2.0.0",
+  updatedAt: null,
+  updatedBy: null,
+};
+
+function getOrCreateWebDeviceId(): string {
+  if (typeof window === "undefined") return "web_ssr";
+  try {
+    const existing = window.localStorage.getItem(DEVICE_ID_KEY);
+    if (existing && existing.length >= 8) return existing;
+    const generated =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? `web_${crypto.randomUUID()}`
+        : `web_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    window.localStorage.setItem(DEVICE_ID_KEY, generated);
+    return generated;
+  } catch {
+    return "web_ephemeral";
+  }
+}
+
+function getBrowserOsLabel(): string {
+  if (typeof navigator === "undefined") return "Web Browser";
+  const ua = navigator.userAgent || "";
+  if (/Android/i.test(ua)) return "Android Web";
+  if (/iPhone|iPad|iPod/i.test(ua)) return "iOS Safari Web";
+  if (/Windows/i.test(ua)) return "Windows Web";
+  if (/Mac OS X/i.test(ua)) return "macOS Web";
+  if (/Linux/i.test(ua)) return "Linux Web";
+  return "Web Browser";
+}
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -87,6 +150,7 @@ function buildStreamUrl(track: Track, quality: AudioQuality): string {
 
 interface MusicContextValue {
   hydrated: boolean;
+  authReady: boolean;
   tracks: Track[];
   favoriteIds: Set<string>;
   playlists: Playlist[];
@@ -99,6 +163,16 @@ interface MusicContextValue {
   cloudUser: User | null;
   firebaseConfigured: boolean;
   isOnline: boolean;
+
+  // Infinity Master Web Control
+  webDeviceId: string;
+  webControl: WebControlState;
+  masterDisabled: boolean;
+  masterConnected: boolean;
+  effectiveAudioQuality: AudioQuality;
+  isFeatureEnabled: (key: string) => boolean;
+  refreshMasterState: () => Promise<void>;
+  trackMasterEvent: (eventType: string, payload?: Record<string, unknown>) => void;
 
   // Player state
   queue: Track[];
@@ -155,6 +229,9 @@ interface MusicContextValue {
   refreshDiagnostics: () => Promise<void>;
   triggerSelfHeal: () => Promise<void>;
   signInWithGoogle: () => Promise<void>;
+  signInWithEmail: (email: string, password: string) => Promise<void>;
+  signUpWithEmail: (email: string, password: string, displayName?: string) => Promise<void>;
+  sendPasswordReset: (email: string) => Promise<void>;
   signOutGoogle: () => Promise<void>;
   exportBackup: () => Promise<string>;
   importBackup: (json: string) => Promise<void>;
@@ -189,6 +266,7 @@ function toTrack(input: Track | SearchResultItem, existing?: Track): Track {
 
 export function MusicProvider({ children }: { children: React.ReactNode }) {
   const [hydrated, setHydrated] = useState(false);
+  const [authReady, setAuthReady] = useState(false);
   const [tracks, setTracks] = useState<Track[]>([]);
   const [favoriteIds, setFavoriteIds] = useState<Set<string>>(new Set());
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
@@ -201,6 +279,10 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
   const [cloudUser, setCloudUser] = useState<User | null>(null);
   const [firebaseConfigured, setFirebaseConfigured] = useState(false);
   const [isOnline, setIsOnline] = useState(true);
+  const [webDeviceId, setWebDeviceId] = useState("");
+  const [webControl, setWebControl] = useState<WebControlState>(DEFAULT_CLIENT_WEB_CONTROL);
+  const [masterDisabled, setMasterDisabled] = useState(false);
+  const [masterConnected, setMasterConnected] = useState(false);
 
   const [queue, setQueue] = useState<Track[]>([]);
   const [currentIndex, setCurrentIndex] = useState<number>(-1);
@@ -233,6 +315,13 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
   const shuffleRef = useRef(shuffle);
   const repeatRef = useRef(repeatMode);
   const cloudUserRef = useRef<User | null>(null);
+  const webDeviceIdRef = useRef<string>("");
+  const sessionStartedAtRef = useRef<number>(0);
+  const webControlRef = useRef<WebControlState>(DEFAULT_CLIENT_WEB_CONTROL);
+
+  useEffect(() => {
+    sessionStartedAtRef.current = Date.now();
+  }, []);
   const positionRef = useRef(0);
   const durationRef = useRef(0);
   const lastRecordedSongRef = useRef<string | null>(null);
@@ -274,6 +363,44 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     repeatRef.current = repeatMode;
   }, [shuffle, repeatMode]);
 
+  useEffect(() => {
+    webControlRef.current = webControl;
+  }, [webControl]);
+
+  const effectiveAudioQuality: AudioQuality = webControl.forceAudioQuality
+    ? webControl.audioQuality
+    : preferences.audioQuality;
+
+  const isFeatureEnabled = useCallback(
+    (key: string) => {
+      const normalized = key.trim().toLowerCase();
+      const match = webControl.featureFlags.find((f) => f.key === normalized);
+      return match ? match.enabled : true;
+    },
+    [webControl.featureFlags],
+  );
+
+  const trackMasterEvent = useCallback(
+    (eventType: string, payload?: Record<string, unknown>) => {
+      if (typeof window === "undefined" || !webControlRef.current.analyticsEnabled) return;
+      const deviceId = webDeviceIdRef.current || getOrCreateWebDeviceId();
+      void fetch("/api/master/telemetry", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          deviceId,
+          eventType,
+          appVersion: CLIENT_WEB_APP_VERSION,
+          payload: {
+            ...(payload ?? {}),
+            ...(cloudUserRef.current?.uid ? { uid: cloudUserRef.current.uid } : {}),
+          },
+        }),
+      }).catch(() => {});
+    },
+    [],
+  );
+
   const pushNotification = useCallback(
     (title: string, message: string, type: AppNotification["type"] = "INFO") => {
       setNotifications((prev) =>
@@ -304,10 +431,81 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     [events, favoriteIds, playlists],
   );
 
+  const refreshMasterState = useCallback(async () => {
+    if (typeof window === "undefined") return;
+    const deviceId = webDeviceIdRef.current || getOrCreateWebDeviceId();
+    webDeviceIdRef.current = deviceId;
+    const user = cloudUserRef.current;
+    try {
+      const idToken = user ? await getCloudIdToken() : null;
+      const res = await fetch("/api/master/session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          deviceId,
+          osVersion: getBrowserOsLabel(),
+          appVersion: CLIENT_WEB_APP_VERSION,
+          fullName: user?.displayName || prefsRef.current.userName || undefined,
+          howDidYouHear: prefsRef.current.howDidYouHear || undefined,
+          uid: user?.uid || undefined,
+          email: user?.email || undefined,
+          photoURL: user?.photoURL || undefined,
+          authProvider: user?.providerData?.[0]?.providerId || undefined,
+          idToken: idToken || undefined,
+          projectIdHint: getFirebaseProjectIdClient() || undefined,
+        }),
+      });
+      const d = (await res.json().catch(() => ({}))) as {
+        disabled?: boolean;
+        forceLogoutAt?: number;
+        masterConnected?: boolean;
+        control?: WebControlState;
+      };
+      if (d.control) {
+        setWebControl(d.control);
+        webControlRef.current = d.control;
+      }
+      setMasterConnected(Boolean(d.masterConnected));
+      const blocked = res.status === 403 || Boolean(d.disabled);
+      setMasterDisabled(blocked);
+
+      // Force remote logout if admin clicked Sign Out after user's session started
+      if (
+        !blocked &&
+        user &&
+        typeof d.forceLogoutAt === "number" &&
+        d.forceLogoutAt > sessionStartedAtRef.current
+      ) {
+        sessionStartedAtRef.current = Date.now();
+        audioRef.current?.pause();
+        setIsPlaying(false);
+        setPlaybackStatus("IDLE");
+        await signOutCloud().catch(() => {});
+        pushNotification(
+          "Signed Out by Admin",
+          "Your web session was ended by Infinity Master.",
+          "INFO",
+        );
+      }
+    } catch {
+      // Fall back to /api/master/control on transient session errors
+      fetch("/api/master/control")
+        .then((r) => r.json())
+        .then((d: { control?: WebControlState; masterConnected?: boolean }) => {
+          if (d.control) setWebControl(d.control);
+          setMasterConnected(Boolean(d.masterConnected));
+        })
+        .catch(() => {});
+    }
+  }, [pushNotification]);
+
   // Hydrate from IndexedDB + inspect Engine Diagnostics + Service Worker + PWA prompt
   useEffect(() => {
     if (typeof window !== "undefined") {
+      const devId = getOrCreateWebDeviceId();
+      webDeviceIdRef.current = devId;
       void Promise.resolve().then(() => {
+        setWebDeviceId(devId);
         setFirebaseConfigured(isFirebaseConfigured());
         setIsOnline(typeof navigator.onLine === "boolean" ? navigator.onLine : true);
       });
@@ -323,6 +521,44 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
         setInstallEvent(e as BeforeInstallPromptEvent);
       };
       window.addEventListener("beforeinstallprompt", onPrompt);
+
+      // Global browser crash catcher -> forwards runtime crashes to Infinity Master
+      const reportCrash = (msg: string, stack?: string, crashType = "web_runtime") => {
+        if (!webControlRef.current.analyticsEnabled) return;
+        void fetch("/api/master/crash", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            deviceId: devId,
+            version: CLIENT_WEB_APP_VERSION,
+            osVersion: getBrowserOsLabel(),
+            errorMessage: msg.slice(0, 500),
+            stackTrace: (stack || "").slice(0, 4000),
+            crashType,
+          }),
+        }).catch(() => {});
+      };
+      const onWinErr = (ev: ErrorEvent) => {
+        if (ev.message) reportCrash(ev.message, ev.error?.stack, "window_error");
+      };
+      const onRejection = (ev: PromiseRejectionEvent) => {
+        const msg =
+          ev.reason instanceof Error ? ev.reason.message : String(ev.reason || "Unhandled rejection");
+        const stack = ev.reason instanceof Error ? ev.reason.stack : "";
+        if (msg && !/AbortError|play\(\) request was interrupted/i.test(msg)) {
+          reportCrash(msg, stack, "unhandled_rejection");
+        }
+      };
+      window.addEventListener("error", onWinErr);
+      window.addEventListener("unhandledrejection", onRejection);
+
+      void refreshMasterState();
+      trackMasterEvent("app_launch", { path: window.location.pathname });
+      const masterPoll = window.setInterval(() => {
+        void refreshMasterState();
+      }, 45_000);
+      const onFocusRefresh = () => void refreshMasterState();
+      window.addEventListener("focus", onFocusRefresh);
 
       void loadInitialLibrarySnapshot()
         .then((snap) => {
@@ -357,10 +593,14 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
         window.removeEventListener("online", onOn);
         window.removeEventListener("offline", onOff);
         window.removeEventListener("beforeinstallprompt", onPrompt);
+        window.removeEventListener("error", onWinErr);
+        window.removeEventListener("unhandledrejection", onRejection);
+        window.removeEventListener("focus", onFocusRefresh);
+        window.clearInterval(masterPoll);
       };
     }
     void Promise.resolve().then(() => setHydrated(true));
-  }, []);
+  }, [refreshMasterState, trackMasterEvent]);
 
   // Firebase Auth & Real-time Firestore Library Sync
   useEffect(() => {
@@ -368,8 +608,21 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     const unsubAuth = observeCloudAuth((user) => {
       cloudUserRef.current = user;
       setCloudUser(user);
+      setAuthReady(true);
       unsubCloud();
       if (user) {
+        sessionStartedAtRef.current = Date.now();
+        if (user.displayName && !prefsRef.current.userName) {
+          const nextPrefs = { ...prefsRef.current, userName: user.displayName };
+          prefsRef.current = nextPrefs;
+          setPreferences(nextPrefs);
+          void dbStore.savePreferences(nextPrefs);
+        }
+        void refreshMasterState();
+        trackMasterEvent("user_login", {
+          provider: user.providerData?.[0]?.providerId || "firebase",
+          email: user.email || "",
+        });
         unsubCloud = subscribeCloudLibrary(user.uid, (snap) => {
           if (Array.isArray(snap.tracks) && snap.tracks.length > 0) {
             setTracks((prev) => {
@@ -397,7 +650,7 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
       unsubCloud();
       unsubAuth();
     };
-  }, []);
+  }, [refreshMasterState, trackMasterEvent]);
 
   const recordListeningEvent = useCallback(
     (track: Track, eventType: ListeningEvent["eventType"], posMs: number, durMs: number) => {
@@ -486,6 +739,18 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
         activeObjectUrlRef.current = null;
       }
 
+      if (masterDisabled || webControlRef.current.maintenanceMode || !webControlRef.current.engineEnabled) {
+        setPlaybackStatus("ERROR");
+        setPlaybackError(
+          masterDisabled
+            ? "Account disabled by Infinity Master."
+            : webControlRef.current.maintenanceMode
+              ? webControlRef.current.maintenanceMessage
+              : "Audio engine paused by Infinity Master.",
+        );
+        return;
+      }
+
       try {
         const offlineBlob = await dbStore.getOfflineBlob(track.songId).catch(() => null);
         let srcUrl: string;
@@ -493,7 +758,10 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
           srcUrl = URL.createObjectURL(offlineBlob);
           activeObjectUrlRef.current = srcUrl;
         } else {
-          srcUrl = buildStreamUrl(track, prefsRef.current.audioQuality);
+          const activeQuality = webControlRef.current.forceAudioQuality
+            ? webControlRef.current.audioQuality
+            : prefsRef.current.audioQuality;
+          srcUrl = buildStreamUrl(track, activeQuality);
         }
 
         setPlaybackStatus("PREPARING");
@@ -516,6 +784,7 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
         setTracks((prev) => [updatedTrack, ...prev.filter((t) => t.songId !== track.songId)]);
         void dbStore.upsertTrack(updatedTrack);
         recordListeningEvent(updatedTrack, "START", resumePosMs, durationRef.current);
+        trackMasterEvent("song_play", { trackId: track.songId, title: track.title });
       } catch (err) {
         if (err instanceof Error && err.name === "AbortError") {
           // User switched tracks mid-load; the newer call owns state
@@ -524,7 +793,14 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
         // Let <audio onError> engage residential YouTube IFrame bridge if audio failed
       }
     },
-    [ensureAudioGraph, persistQueueSnapshot, recordListeningEvent, stopYtBridge],
+    [
+      ensureAudioGraph,
+      masterDisabled,
+      persistQueueSnapshot,
+      recordListeningEvent,
+      stopYtBridge,
+      trackMasterEvent,
+    ],
   );
 
   const fillUpNextFromTrack = useCallback(async (seedTrack: Track) => {
@@ -813,6 +1089,16 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
 
   const downloadTrackOffline = useCallback(
     async (item: Track | SearchResultItem) => {
+      if (
+        webControlRef.current.featureFlags.find((f) => f.key === "downloads")?.enabled === false
+      ) {
+        pushNotification(
+          "Downloads Disabled",
+          "Offline downloads are currently paused by Infinity Master.",
+          "INFO",
+        );
+        return;
+      }
       const track = toTrack(item);
       if (offlineTracks.some((o) => o.songId === track.songId)) return;
 
@@ -832,7 +1118,10 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
       }));
 
       try {
-        const res = await fetch(buildStreamUrl(track, prefsRef.current.audioQuality));
+        const activeQuality = webControlRef.current.forceAudioQuality
+          ? webControlRef.current.audioQuality
+          : prefsRef.current.audioQuality;
+        const res = await fetch(buildStreamUrl(track, activeQuality));
         if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
 
         const total = Number(res.headers.get("content-length") || 0);
@@ -878,7 +1167,7 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
           sizeBytes: blob.size,
           mimeType,
           downloadedAt: Date.now(),
-          quality: prefsRef.current.audioQuality,
+          quality: activeQuality,
         };
         await dbStore.saveOfflineTrack(meta, blob);
         await dbStore.upsertTrack(track);
@@ -1215,9 +1504,23 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     }
   }, [installEvent, pushNotification]);
 
+  // Immediately stop playback if Infinity Master locks access or disables engine
+  useEffect(() => {
+    if (masterDisabled || webControl.maintenanceMode || !webControl.engineEnabled) {
+      stopYtBridge();
+      const audio = audioRef.current;
+      if (audio) {
+        audio.pause();
+        audio.removeAttribute("src");
+      }
+      void Promise.resolve().then(() => setIsPlaying(false));
+    }
+  }, [masterDisabled, stopYtBridge, webControl.engineEnabled, webControl.maintenanceMode]);
+
   const value = useMemo<MusicContextValue>(
     () => ({
       hydrated,
+      authReady,
       tracks,
       favoriteIds,
       playlists,
@@ -1230,6 +1533,14 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
       cloudUser,
       firebaseConfigured,
       isOnline,
+      webDeviceId,
+      webControl,
+      masterDisabled,
+      masterConnected,
+      effectiveAudioQuality,
+      isFeatureEnabled,
+      refreshMasterState,
+      trackMasterEvent,
       queue,
       currentIndex,
       currentTrack,
@@ -1289,12 +1600,27 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
             err instanceof Error ? err.message : "Could not sign in with Google.",
             "ERROR",
           );
+          throw err;
         }
+      },
+      signInWithEmail: async (email, password) => {
+        await signInCloudEmail(email, password);
+        pushNotification("Welcome Back", `Signed in as ${email}`, "SUCCESS");
+      },
+      signUpWithEmail: async (email, password, displayName) => {
+        await signUpCloudEmail(email, password, displayName);
+        pushNotification("Account Created", `Welcome to Infinity Stream, ${displayName || email}!`, "SUCCESS");
+      },
+      sendPasswordReset: async (email) => {
+        await resetCloudPassword(email);
+        pushNotification("Reset Email Sent", `Password reset instructions sent to ${email}.`, "INFO");
       },
       signOutGoogle: async () => {
         try {
+          audioRef.current?.pause();
+          stopYtBridge();
           await signOutCloud();
-          pushNotification("Signed Out", "Switched back to local offline library.", "INFO");
+          pushNotification("Signed Out", "Your session has ended cleanly.", "INFO");
         } catch (err) {
           pushNotification(
             "Sign-Out Error",
@@ -1326,6 +1652,7 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     [
       addSearchHistory,
       addTrackToPlaylist,
+      authReady,
       clearQueue,
       clearSearchHistory,
       cloudUser,
@@ -1341,6 +1668,7 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
       downloadTrackOffline,
       duplicatePlaylist,
       durationMs,
+      effectiveAudioQuality,
       enqueueTrack,
       events,
       favoriteIds,
@@ -1348,9 +1676,12 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
       hydrated,
       installEvent,
       installPwa,
+      isFeatureEnabled,
       isOnline,
       isPlaying,
       jumpToQueueIndex,
+      masterConnected,
+      masterDisabled,
       notifications,
       offlineTracks,
       playNextInQueue,
@@ -1364,6 +1695,7 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
       pushNotification,
       queue,
       refreshDiagnostics,
+      refreshMasterState,
       removeFromQueue,
       removeTrackFromPlaylist,
       renamePlaylist,
@@ -1376,13 +1708,17 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
       skipNext,
       skipPrevious,
       sleepRemainingSec,
+      stopYtBridge,
       toggleFavorite,
       togglePlayPause,
       toggleShuffle,
+      trackMasterEvent,
       tracks,
       triggerSelfHeal,
       updatePreferences,
       visualizerBars,
+      webControl,
+      webDeviceId,
     ],
   );
 

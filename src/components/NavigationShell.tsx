@@ -33,7 +33,24 @@ export default function NavigationShell({
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
 }) {
-  const { canInstallPwa, installPwa } = useMusic();
+  const {
+    canInstallPwa,
+    installPwa,
+    isFeatureEnabled,
+    webControl,
+    masterConnected,
+    cloudUser,
+  } = useMusic();
+
+  const tabAllowed = (id: NavTab) => {
+    if (id === "downloads") return isFeatureEnabled("downloads");
+    if (id === "timemachine") return isFeatureEnabled("timemachine");
+    if (id === "galaxy") return isFeatureEnabled("music_galaxy");
+    return true;
+  };
+
+  const visiblePrimaryTabs = PRIMARY_TABS.filter((t) => tabAllowed(t.id));
+  const visibleExtraTabs = EXTRA_TABS.filter((t) => tabAllowed(t.id));
 
   return (
     <>
@@ -55,7 +72,7 @@ export default function NavigationShell({
           </div>
 
           <nav className="space-y-1.5">
-            {[...PRIMARY_TABS, ...EXTRA_TABS].map((tab) => {
+            {[...visiblePrimaryTabs, ...visibleExtraTabs].map((tab) => {
               const Icon = tab.icon;
               const selected = activeTab === tab.id;
               return (
@@ -91,8 +108,22 @@ export default function NavigationShell({
             </button>
           )}
           <div className="mf-glass flex items-center gap-2 rounded-2xl px-3 py-2 text-[10px] font-medium text-[var(--mf-text-secondary)]">
-            <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400 shadow-[0_0_8px_#34d399]" />
-            <span className="truncate">Obsidian Engine · Auto Anti-Bot</span>
+            <span
+              className={`h-2 w-2 shrink-0 rounded-full ${
+                !webControl.engineEnabled
+                  ? "bg-rose-400 shadow-[0_0_8px_#fb7185]"
+                  : masterConnected
+                    ? "bg-emerald-400 shadow-[0_0_8px_#34d399]"
+                    : "bg-amber-400 shadow-[0_0_8px_#fbbf24]"
+              }`}
+            />
+            <span className="truncate">
+              {!webControl.engineEnabled
+                ? "Engine Paused by Master"
+                : cloudUser?.email
+                  ? cloudUser.email
+                  : "Obsidian Engine · Auto Anti-Bot"}
+            </span>
           </div>
         </div>
       </aside>
@@ -101,8 +132,11 @@ export default function NavigationShell({
       <nav
         className="mf-glass-high fixed inset-x-3 bottom-[calc(0.75rem_+_var(--mf-safe-bottom))] z-30 rounded-3xl px-2 py-1.5 shadow-2xl md:hidden"
       >
-        <div className="grid grid-cols-5 items-center gap-1">
-          {PRIMARY_TABS.map((tab) => {
+        <div
+          className="grid items-center gap-1"
+          style={{ gridTemplateColumns: `repeat(${visiblePrimaryTabs.length}, minmax(0, 1fr))` }}
+        >
+          {visiblePrimaryTabs.map((tab) => {
             const Icon = tab.icon;
             const selected = activeTab === tab.id;
             return (

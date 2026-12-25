@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isWebEngineAllowed } from "@/lib/masterBridge";
 import { getEngineDiagnostics, runSelfHealFromYtRepo } from "@/lib/ytEngine";
 
 export const dynamic = "force-dynamic";
@@ -41,6 +42,13 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(
       { ok: false, error: "Forbidden cross-origin request" },
       { status: 403 },
+    );
+  }
+  const gate = await isWebEngineAllowed();
+  if (!gate.allowed) {
+    return NextResponse.json(
+      { ok: false, error: gate.reason || "Engine disabled by Infinity Master" },
+      { status: 503 },
     );
   }
   try {

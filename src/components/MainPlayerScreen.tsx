@@ -94,9 +94,15 @@ export default function MainPlayerScreen({
     cycleRepeat,
     toggleFavorite,
     downloadTrackOffline,
+    isFeatureEnabled,
   } = useMusic();
 
   const [tab, setTab] = useState<"player" | "queue" | "lyrics" | "eq">("player");
+  const lyricsEnabled = isFeatureEnabled("lyrics");
+  const eqEnabled = isFeatureEnabled("equalizer");
+  const downloadsEnabled = isFeatureEnabled("downloads");
+  const visibleTab =
+    (tab === "lyrics" && !lyricsEnabled) || (tab === "eq" && !eqEnabled) ? "player" : tab;
   const [artTheme, setArtTheme] = useState<DynamicArtworkTheme>({
     primaryAccent: "#7C6CFF",
     secondaryAccent: "#22D3EE",
@@ -229,16 +235,16 @@ export default function MainPlayerScreen({
         <div className="flex min-w-0 flex-1 items-center justify-center gap-1 overflow-x-auto rounded-full bg-black/35 p-1 backdrop-blur-md [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {[
             { id: "player" as const, label: "Now Playing" },
-            { id: "lyrics" as const, label: "Lyrics" },
+            ...(lyricsEnabled ? [{ id: "lyrics" as const, label: "Lyrics" }] : []),
             { id: "queue" as const, label: `Queue (${queue.length})` },
-            { id: "eq" as const, label: "EQ" },
+            ...(eqEnabled ? [{ id: "eq" as const, label: "EQ" }] : []),
           ].map((t) => (
             <button
               key={t.id}
               type="button"
               onClick={() => setTab(t.id)}
               className={`shrink-0 rounded-full px-3 py-1.5 text-[11px] font-bold whitespace-nowrap transition ${
-                tab === t.id ? "bg-white text-black" : "text-white/70 hover:text-white"
+                visibleTab === t.id ? "bg-white text-black" : "text-white/70 hover:text-white"
               }`}
             >
               {t.label}
@@ -263,7 +269,7 @@ export default function MainPlayerScreen({
 
       {/* Main Content Body */}
       <div className="mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col justify-between px-5 pb-6">
-        {tab === "player" && (
+        {visibleTab === "player" && (
           // Outer box scrolls; the inner box is `min-h-full` so `justify-evenly`
           // still centres a short stack, while a tall one grows normally instead
           // of pushing its top out of reach (a plain `justify-evenly` + overflow
@@ -367,19 +373,21 @@ export default function MainPlayerScreen({
                 >
                   <ListMusic className="h-5 w-5" />
                 </button>
-                <button
-                  type="button"
-                  disabled={isOffline || dlJob?.status === "DOWNLOADING"}
-                  onClick={() => void downloadTrackOffline(currentTrack)}
-                  className="flex h-10 w-10 items-center justify-center rounded-full bg-white/10 transition hover:bg-white/20 disabled:opacity-60"
-                  aria-label="Download offline"
-                >
-                  {isOffline ? (
-                    <Check className="h-5 w-5 text-emerald-400" />
-                  ) : (
-                    <Download className="h-5 w-5" />
-                  )}
-                </button>
+                {downloadsEnabled && (
+                  <button
+                    type="button"
+                    disabled={isOffline || dlJob?.status === "DOWNLOADING"}
+                    onClick={() => void downloadTrackOffline(currentTrack)}
+                    className="flex h-10 w-10 items-center justify-center rounded-full bg-white/10 transition hover:bg-white/20 disabled:opacity-60"
+                    aria-label="Download offline"
+                  >
+                    {isOffline ? (
+                      <Check className="h-5 w-5 text-emerald-400" />
+                    ) : (
+                      <Download className="h-5 w-5" />
+                    )}
+                  </button>
+                )}
               </div>
             </div>
 
@@ -505,7 +513,7 @@ export default function MainPlayerScreen({
           </div>
         )}
 
-        {tab === "lyrics" && (
+        {visibleTab === "lyrics" && (
           <div className="my-2 flex-1 overflow-y-auto rounded-3xl border border-white/10 bg-black/25 p-5 backdrop-blur-md">
             <div className="mb-4 flex items-center justify-between">
               <div className="flex items-center gap-2 text-xs font-bold text-white/70">
@@ -549,7 +557,7 @@ export default function MainPlayerScreen({
           </div>
         )}
 
-        {tab === "queue" && (
+        {visibleTab === "queue" && (
           <div className="my-2 flex-1 overflow-y-auto rounded-3xl border border-white/10 bg-black/25 p-4 backdrop-blur-md">
             <p className="mb-3 text-xs font-bold tracking-wider text-white/60 uppercase">
               Up Next Queue ({queue.length})
@@ -597,7 +605,7 @@ export default function MainPlayerScreen({
           </div>
         )}
 
-        {tab === "eq" && (
+        {visibleTab === "eq" && (
           <div className="my-2 flex-1 space-y-4 overflow-y-auto rounded-3xl border border-white/10 bg-black/25 p-5 backdrop-blur-md">
             <div className="flex items-center gap-2 text-xs font-bold text-white/75">
               <Sliders className="h-4 w-4" />
