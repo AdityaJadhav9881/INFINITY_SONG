@@ -1,0 +1,1221 @@
+"use client";
+
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import type { User } from "firebase/auth";
+import { createWebAudioGraph, type WebAudioGraph } from "@/lib/audioEffects";
+import {
+  DEFAULT_PREFERENCES,
+  dbStore,
+  loadInitialLibrarySnapshot,
+} from "@/lib/indexedDbStore";
+import {
+  isFirebaseConfigured,
+  observeCloudAuth,
+  pushCloudLibrarySnapshot,
+  signInCloudGoogle,
+  signOutCloud,
+  subscribeCloudLibrary,
+} from "@/lib/firebaseSync";
+import type {
+  AppNotification,
+  DownloadJob,
+  EngineDiagnostics,
+  ListeningEvent,
+  OfflineTrackMeta,
+  PlaybackStatus,
+  Playlist,
+  RepeatMode,
+  SearchResultItem,
+  Track,
+  UserPreferences,
+} from "@/lib/types";
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
+}
+
+interface MusicContextValue {
+  hydrated: boolean;
+  tracks: Track[];
+  favoriteIds: Set<string>;
+  playlists: Playlist[];
+  events: ListeningEvent[];
+  searchHistory: string[];
+  offlineTracks: OfflineTrackMeta[];
+  downloadJobs: Record<string, DownloadJob>;
+  preferences: UserPreferences;
+  notifications: AppNotification[];
+  cloudUser: User | null;
+  firebaseConfigured: boolean;
+  isOnline: boolean;
+
+  // Player state
+  queue: Track[];
+  currentIndex: number;
+  currentTrack: Track | null;
+  isPlaying: boolean;
+  playbackStatus: PlaybackStatus;
+  playbackError: string | null;
+  positionMs: number;
+  durationMs: number;
+  shuffle: boolean;
+  repeatMode: RepeatMode;
+  sleepRemainingSec: number | null;
+  visualizerBars: number[];
+
+  // Engine & PWA
+  diagnostics: EngineDiagnostics | null;
+  selfHealing: boolean;
+  canInstallPwa: boolean;
+  installPwa: () => Promise<void>;
+
+  // Actions
+  playTrack: (input: Track | SearchResultItem, opts?: { autoFillUpNext?: boolean }) => Promise<void>;
+  playQueue: (items: Array<Track | SearchResultItem>, startIndex?: number) => Promise<void>;
+  playNextInQueue: (item: Track | SearchResultItem) => void;
+  enqueueTrack: (item: Track | SearchResultItem) => void;
+  togglePlayPause: () => Promise<void>;
+  skipNext: () => Promise<void>;
+  skipPrevious: () => Promise<void>;
+  seekTo: (ms: number) => void;
+  seekBy: (deltaMs: number) => void;
+  jumpToQueueIndex: (index: number) => Promise<void>;
+  removeFromQueue: (index: number) => void;
+  clearQueue: () => void;
+  toggleShuffle: () => void;
+  cycleRepeat: () => void;
+  toggleFavorite: (item: Track | SearchResultItem) => Promise<void>;
+  createPlaylist: (name: string) => Promise<Playlist>;
+  renamePlaylist: (playlistId: string, name: string) => Promise<void>;
+  duplicatePlaylist: (playlistId: string) => Promise<void>;
+  deletePlaylist: (playlistId: string) => Promise<void>;
+  addTrackToPlaylist: (playlistId: string, item: Track | SearchResultItem) => Promise<void>;
+  removeTrackFromPlaylist: (playlistId: string, songId: string) => Promise<void>;
+  downloadTrackOffline: (item: Track | SearchResultItem) => Promise<void>;
+  deleteOfflineTrack: (songId: string) => Promise<void>;
+  addSearchHistory: (query: string) => void;
+  deleteSearchHistoryItem: (query: string) => void;
+  clearSearchHistory: () => void;
+  updatePreferences: (patch: Partial<UserPreferences>) => Promise<void>;
+  startSleepTimer: (minutes: number) => void;
+  cancelSleepTimer: () => void;
+  clearNotifications: () => void;
+  pushNotification: (title: string, message: string, type?: AppNotification["type"]) => void;
+  refreshDiagnostics: () => Promise<void>;
+  triggerSelfHeal: () => Promise<void>;
+  signInWithGoogle: () => Promise<void>;
+  signOutGoogle: () => Promise<void>;
+  exportBackup: () => Promise<string>;
+  importBackup: (json: string) => Promise<void>;
+}
+
+const MusicContext = createContext<MusicContextValue | null>(null);
+
+export function useMusic(): MusicContextValue {
+  const ctx = useContext(MusicContext);
+  if (!ctx) throw new Error("useMusic must be used within MusicProvider");
+  return ctx;
+}
+
+function toTrack(input: Track | SearchResultItem, existing?: Track): Track {
+  if ("playCount" in input) return input;
+  const now = Date.now();
+  return {
+    songId: input.videoId,
+    title: input.title,
+    artist: input.artist,
+    artworkUrl: input.thumbnailUrl,
+    ...(input.artistBrowseId ? { browseArtistId: input.artistBrowseId } : {}),
+    ...(input.albumBrowseId ? { browseAlbumId: input.albumBrowseId } : {}),
+    ...(input.durationText ? { durationText: input.durationText } : {}),
+    playCount: existing?.playCount ?? 0,
+    lastPlayedAt: existing?.lastPlayedAt ?? 0,
+    addedAt: existing?.addedAt ?? now,
+    lastPlayedPositionMs: existing?.lastPlayedPositionMs ?? 0,
+    lastPlayedDurationMs: existing?.lastPlayedDurationMs ?? 0,
+  };
+}
+
+export function MusicProvider({ children }: { children: React.ReactNode }) {
+  const [hydrated, setHydrated] = useState(false);
+  const [tracks, setTracks] = useState<Track[]>([]);
+  const [favoriteIds, setFavoriteIds] = useState<Set<string>>(new Set());
+  const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  const [events, setEvents] = useState<ListeningEvent[]>([]);
+  const [searchHistory, setSearchHistory] = useState<string[]>([]);
+  const [offlineTracks, setOfflineTracks] = useState<OfflineTrackMeta[]>([]);
+  const [downloadJobs, setDownloadJobs] = useState<Record<string, DownloadJob>>({});
+  const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFERENCES);
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [firebaseConfigured, setFirebaseConfigured] = useState(false);
+  const [isOnline, setIsOnline] = useState(true);
+
+  const [queue, setQueue] = useState<Track[]>([]);
+  const [currentIndex, setCurrentIndex] = useState<number>(-1);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [playbackStatus, setPlaybackStatus] = useState<PlaybackStatus>("IDLE");
+  const [playbackError, setPlaybackError] = useState<string | null>(null);
+  const [positionMs, setPositionMs] = useState(0);
+  const [durationMs, setDurationMs] = useState(0);
+  const [shuffle, setShuffle] = useState(false);
+  const [repeatMode, setRepeatMode] = useState<RepeatMode>("OFF");
+  const [sleepRemainingSec, setSleepRemainingSec] = useState<number | null>(null);
+  const [visualizerBars, setVisualizerBars] = useState<number[]>(() => Array(24).fill(0.08));
+
+  const [diagnostics, setDiagnostics] = useState<EngineDiagnostics | null>(null);
+  const [selfHealing, setSelfHealing] = useState(false);
+  const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
+
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const graphRef = useRef<WebAudioGraph | null>(null);
+  const activeObjectUrlRef = useRef<string | null>(null);
+  const queueRef = useRef<Track[]>([]);
+  const indexRef = useRef<number>(-1);
+  const tracksRef = useRef<Track[]>([]);
+  const prefsRef = useRef<UserPreferences>(preferences);
+  const shuffleRef = useRef(shuffle);
+  const repeatRef = useRef(repeatMode);
+  const cloudUserRef = useRef<User | null>(null);
+  const positionRef = useRef(0);
+  const durationRef = useRef(0);
+  const lastRecordedSongRef = useRef<string | null>(null);
+  const retryAttemptRef = useRef<Record<string, number>>({});
+  const pendingResumeMsRef = useRef<number>(0);
+
+  useEffect(() => {
+    queueRef.current = queue;
+    indexRef.current = currentIndex;
+  }, [queue, currentIndex]);
+
+  useEffect(() => {
+    tracksRef.current = tracks;
+  }, [tracks]);
+
+  useEffect(() => {
+    prefsRef.current = preferences;
+    if (graphRef.current) {
+      graphRef.current.applyPreset(preferences.equalizerPreset);
+      graphRef.current.applyVolumeNorm(preferences.volumeNormalization);
+    }
+    if (typeof document !== "undefined") {
+      const wantsLight =
+        preferences.themeMode === "light" ||
+        (preferences.themeMode === "system" &&
+          window.matchMedia?.("(prefers-color-scheme: light)").matches);
+      document.documentElement.setAttribute("data-theme", wantsLight ? "light" : "dark");
+    }
+  }, [preferences]);
+
+  useEffect(() => {
+    shuffleRef.current = shuffle;
+    repeatRef.current = repeatMode;
+  }, [shuffle, repeatMode]);
+
+  const pushNotification = useCallback(
+    (title: string, message: string, type: AppNotification["type"] = "INFO") => {
+      setNotifications((prev) =>
+        [{ id: `n_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, title, message, type, timestamp: Date.now() }, ...prev].slice(0, 25),
+      );
+    },
+    [],
+  );
+
+  const syncToCloud = useCallback(
+    (override?: {
+      tracks?: Track[];
+      favoriteIds?: Set<string>;
+      playlists?: Playlist[];
+      events?: ListeningEvent[];
+      preferences?: UserPreferences;
+    }) => {
+      const u = cloudUserRef.current;
+      if (!u) return;
+      void pushCloudLibrarySnapshot(u.uid, {
+        tracks: override?.tracks ?? tracksRef.current,
+        favoriteIds: Array.from(override?.favoriteIds ?? favoriteIds),
+        playlists: override?.playlists ?? playlists,
+        events: override?.events ?? events,
+        preferences: override?.preferences ?? prefsRef.current,
+      }).catch(() => {});
+    },
+    [events, favoriteIds, playlists],
+  );
+
+  // Hydrate from IndexedDB + inspect Engine Diagnostics + Service Worker + PWA prompt
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      void Promise.resolve().then(() => {
+        setFirebaseConfigured(isFirebaseConfigured());
+        setIsOnline(typeof navigator.onLine === "boolean" ? navigator.onLine : true);
+      });
+      const onOn = () => setIsOnline(true);
+      const onOff = () => setIsOnline(false);
+      window.addEventListener("online", onOn);
+      window.addEventListener("offline", onOff);
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.register("/sw.js").catch(() => {});
+      }
+      const onPrompt = (e: Event) => {
+        e.preventDefault();
+        setInstallEvent(e as BeforeInstallPromptEvent);
+      };
+      window.addEventListener("beforeinstallprompt", onPrompt);
+
+      void loadInitialLibrarySnapshot()
+        .then((snap) => {
+          setTracks(snap.tracks);
+          setFavoriteIds(new Set(snap.favoriteIds));
+          setPlaylists(snap.playlists);
+          setEvents(snap.events);
+          setSearchHistory(snap.searchHistory);
+          setOfflineTracks(snap.offlineMeta);
+          setPreferences(snap.preferences);
+          if (snap.queueState && snap.queueState.items.length > 0) {
+            setQueue(snap.queueState.items);
+            setCurrentIndex(
+              Math.min(snap.queueState.currentIndex, snap.queueState.items.length - 1),
+            );
+            setShuffle(snap.queueState.shuffle);
+            setRepeatMode(snap.queueState.repeatMode);
+            setPositionMs(snap.queueState.positionMs || 0);
+          }
+        })
+        .catch(() => {})
+        .finally(() => setHydrated(true));
+
+      fetch("/api/engine/self-heal")
+        .then((r) => r.json())
+        .then((d: { diagnostics?: EngineDiagnostics }) => {
+          if (d.diagnostics) setDiagnostics(d.diagnostics);
+        })
+        .catch(() => {});
+
+      return () => {
+        window.removeEventListener("online", onOn);
+        window.removeEventListener("offline", onOff);
+        window.removeEventListener("beforeinstallprompt", onPrompt);
+      };
+    }
+    void Promise.resolve().then(() => setHydrated(true));
+  }, []);
+
+  // Firebase Auth & Real-time Firestore Library Sync
+  useEffect(() => {
+    let unsubCloud: () => void = () => {};
+    const unsubAuth = observeCloudAuth((user) => {
+      cloudUserRef.current = user;
+      setCloudUser(user);
+      unsubCloud();
+      if (user) {
+        unsubCloud = subscribeCloudLibrary(user.uid, (snap) => {
+          if (Array.isArray(snap.tracks) && snap.tracks.length > 0) {
+            setTracks((prev) => {
+              const map = new Map(prev.map((t) => [t.songId, t]));
+              for (const t of snap.tracks!) {
+                const cur = map.get(t.songId);
+                if (!cur || t.lastPlayedAt >= cur.lastPlayedAt) map.set(t.songId, t);
+              }
+              const merged = Array.from(map.values());
+              void Promise.all(merged.map((t) => dbStore.upsertTrack(t)));
+              return merged;
+            });
+          }
+          if (Array.isArray(snap.favoriteIds)) {
+            setFavoriteIds(new Set(snap.favoriteIds));
+          }
+          if (Array.isArray(snap.playlists)) {
+            setPlaylists(snap.playlists);
+            void Promise.all(snap.playlists.map((p) => dbStore.putPlaylist(p)));
+          }
+        });
+      }
+    });
+    return () => {
+      unsubCloud();
+      unsubAuth();
+    };
+  }, []);
+
+  const recordListeningEvent = useCallback(
+    (track: Track, eventType: ListeningEvent["eventType"], posMs: number, durMs: number) => {
+      const ev: ListeningEvent = {
+        id: `ev_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        songId: track.songId,
+        title: track.title,
+        artist: track.artist,
+        artworkUrl: track.artworkUrl,
+        eventType,
+        positionMs: Math.round(posMs),
+        durationMs: Math.round(durMs),
+        timestamp: Date.now(),
+      };
+      setEvents((prev) => [ev, ...prev].slice(0, 800));
+      void dbStore.putEvent(ev);
+    },
+    [],
+  );
+
+  const persistQueueSnapshot = useCallback(
+    (items: Track[], idx: number, shuf: boolean, rep: RepeatMode, pos: number) => {
+      void dbStore.saveQueue({
+        items,
+        currentIndex: idx,
+        shuffle: shuf,
+        repeatMode: rep,
+        positionMs: pos,
+      });
+    },
+    [],
+  );
+
+  const ensureAudioGraph = useCallback(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (!graphRef.current) {
+      try {
+        const graph = createWebAudioGraph(audio);
+        if (graph) {
+          graph.applyPreset(prefsRef.current.equalizerPreset);
+          graph.applyVolumeNorm(prefsRef.current.volumeNormalization);
+          graphRef.current = graph;
+        }
+      } catch {
+        // Non-blocking: native HTML5 audio plays cleanly even if WebAudio refuses
+      }
+    }
+    void graphRef.current?.resumeIfSuspended();
+  }, []);
+
+  const loadAndPlayAtIndex = useCallback(
+    async (items: Track[], index: number, resumePosMs = 0) => {
+      const track = items[index];
+      if (!track || !audioRef.current) return;
+
+      setPlaybackError(null);
+      setPlaybackStatus("EXTRACTING");
+      setCurrentIndex(index);
+      indexRef.current = index;
+      lastRecordedSongRef.current = null;
+      pendingResumeMsRef.current = resumePosMs > 1000 ? resumePosMs : 0;
+      persistQueueSnapshot(items, index, shuffleRef.current, repeatRef.current, resumePosMs);
+
+      const audio = audioRef.current;
+      ensureAudioGraph();
+
+      if (activeObjectUrlRef.current) {
+        URL.revokeObjectURL(activeObjectUrlRef.current);
+        activeObjectUrlRef.current = null;
+      }
+
+      try {
+        const offlineBlob = await dbStore.getOfflineBlob(track.songId).catch(() => null);
+        let srcUrl: string;
+        if (offlineBlob) {
+          srcUrl = URL.createObjectURL(offlineBlob);
+          activeObjectUrlRef.current = srcUrl;
+        } else {
+          srcUrl = `/api/stream/${encodeURIComponent(track.songId)}?quality=${encodeURIComponent(prefsRef.current.audioQuality)}`;
+        }
+
+        setPlaybackStatus("PREPARING");
+        audio.src = srcUrl;
+        await audio.play();
+        setIsPlaying(true);
+        setPlaybackStatus("PLAYING");
+        retryAttemptRef.current[track.songId] = 0;
+
+        // Upsert track + mark played once playback starts
+        const now = Date.now();
+        const existing = tracksRef.current.find((t) => t.songId === track.songId);
+        const updatedTrack: Track = {
+          ...track,
+          playCount: (existing?.playCount ?? track.playCount) + 1,
+          lastPlayedAt: now,
+          addedAt: existing?.addedAt ?? track.addedAt ?? now,
+        };
+        setTracks((prev) => [updatedTrack, ...prev.filter((t) => t.songId !== track.songId)]);
+        void dbStore.upsertTrack(updatedTrack);
+        recordListeningEvent(updatedTrack, "START", resumePosMs, durationRef.current);
+      } catch (err) {
+        if (err instanceof Error && err.name === "AbortError") {
+          // User switched tracks mid-load; the newer call owns state
+          return;
+        }
+        const msg = err instanceof Error ? err.message : "Could not play audio stream";
+        setPlaybackStatus("ERROR");
+        setPlaybackError(msg);
+        setIsPlaying(false);
+        recordListeningEvent(track, "ERROR", positionRef.current, durationRef.current);
+      }
+    },
+    [ensureAudioGraph, persistQueueSnapshot, recordListeningEvent],
+  );
+
+  const fillUpNextFromTrack = useCallback(async (seedTrack: Track) => {
+    try {
+      setPlaybackStatus((prev) => (prev === "PLAYING" ? prev : "FILLING_QUEUE"));
+      const res = await fetch(`/api/yt/up-next?videoId=${encodeURIComponent(seedTrack.songId)}`);
+      const data = (await res.json()) as { tracks?: SearchResultItem[] };
+      const incoming = (data.tracks ?? []).map((item) => toTrack(item));
+      if (incoming.length === 0) return;
+
+      setQueue((prev) => {
+        const existingIds = new Set(prev.map((t) => t.songId));
+        const fresh = incoming.filter((t) => !existingIds.has(t.songId));
+        if (fresh.length === 0) return prev;
+        const merged = [...prev, ...fresh];
+        persistQueueSnapshot(merged, indexRef.current, shuffleRef.current, repeatRef.current, positionRef.current);
+        return merged;
+      });
+    } catch {
+      // Non-fatal radio fill failure
+    }
+  }, [persistQueueSnapshot]);
+
+  const playTrack = useCallback(
+    async (input: Track | SearchResultItem, opts?: { autoFillUpNext?: boolean }) => {
+      const existing = tracksRef.current.find(
+        (t) => t.songId === ("playCount" in input ? input.songId : input.videoId),
+      );
+      const track = toTrack(input, existing);
+      const nextQueue = [track];
+      setQueue(nextQueue);
+      queueRef.current = nextQueue;
+      await loadAndPlayAtIndex(nextQueue, 0, track.lastPlayedPositionMs > 5000 && track.lastPlayedPositionMs < (track.lastPlayedDurationMs - 8000) ? track.lastPlayedPositionMs : 0);
+      if (opts?.autoFillUpNext !== false) {
+        void fillUpNextFromTrack(track);
+      }
+    },
+    [fillUpNextFromTrack, loadAndPlayAtIndex],
+  );
+
+  const playQueue = useCallback(
+    async (items: Array<Track | SearchResultItem>, startIndex = 0) => {
+      if (items.length === 0) return;
+      const mapped = items.map((it) =>
+        toTrack(it, tracksRef.current.find((t) => t.songId === ("playCount" in it ? it.songId : it.videoId))),
+      );
+      const safeIndex = Math.max(0, Math.min(startIndex, mapped.length - 1));
+      setQueue(mapped);
+      queueRef.current = mapped;
+      await loadAndPlayAtIndex(mapped, safeIndex, 0);
+    },
+    [loadAndPlayAtIndex],
+  );
+
+  const playNextInQueue = useCallback((item: Track | SearchResultItem) => {
+    const track = toTrack(item);
+    setQueue((prev) => {
+      if (prev.length === 0) return [track];
+      const insertAt = Math.min(prev.length, Math.max(0, indexRef.current + 1));
+      const copy = prev.filter((t) => t.songId !== track.songId);
+      copy.splice(Math.min(insertAt, copy.length), 0, track);
+      return copy;
+    });
+    pushNotification("Playing Next", `${track.title} added right after the current track.`, "INFO");
+  }, [pushNotification]);
+
+  const enqueueTrack = useCallback((item: Track | SearchResultItem) => {
+    const track = toTrack(item);
+    setQueue((prev) => {
+      if (prev.some((t) => t.songId === track.songId)) return prev;
+      return [...prev, track];
+    });
+    pushNotification("Added to Queue", `${track.title} queued.`, "INFO");
+  }, [pushNotification]);
+
+  const skipNext = useCallback(async () => {
+    const list = queueRef.current;
+    const idx = indexRef.current;
+    if (list.length === 0) return;
+
+    const current = list[idx];
+    if (current && positionRef.current > 2000 && positionRef.current < durationRef.current * 0.8) {
+      recordListeningEvent(current, "SKIP", positionRef.current, durationRef.current);
+    }
+
+    if (repeatRef.current === "ONE") {
+      await loadAndPlayAtIndex(list, idx, 0);
+      return;
+    }
+
+    if (shuffleRef.current && list.length > 1) {
+      let randIdx = idx;
+      while (randIdx === idx) randIdx = Math.floor(Math.random() * list.length);
+      await loadAndPlayAtIndex(list, randIdx, 0);
+      return;
+    }
+
+    if (idx + 1 < list.length) {
+      await loadAndPlayAtIndex(list, idx + 1, 0);
+      if (idx + 2 >= list.length && current) {
+        void fillUpNextFromTrack(list[idx + 1]);
+      }
+      return;
+    }
+
+    if (repeatRef.current === "ALL") {
+      await loadAndPlayAtIndex(list, 0, 0);
+    } else if (current) {
+      await fillUpNextFromTrack(current);
+      if (queueRef.current.length > idx + 1) {
+        await loadAndPlayAtIndex(queueRef.current, idx + 1, 0);
+      } else {
+        setIsPlaying(false);
+        setPlaybackStatus("PAUSED");
+      }
+    }
+  }, [fillUpNextFromTrack, loadAndPlayAtIndex, recordListeningEvent]);
+
+  const skipPrevious = useCallback(async () => {
+    const audio = audioRef.current;
+    if (audio && audio.currentTime > 4) {
+      audio.currentTime = 0;
+      setPositionMs(0);
+      return;
+    }
+    const list = queueRef.current;
+    const idx = indexRef.current;
+    if (list.length === 0) return;
+    const prevIdx = idx > 0 ? idx - 1 : repeatRef.current === "ALL" ? list.length - 1 : 0;
+    await loadAndPlayAtIndex(list, prevIdx, 0);
+  }, [loadAndPlayAtIndex]);
+
+  const togglePlayPause = useCallback(async () => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    ensureAudioGraph();
+    if (!audio.src && queueRef.current.length > 0 && indexRef.current >= 0) {
+      await loadAndPlayAtIndex(queueRef.current, indexRef.current, positionRef.current);
+      return;
+    }
+    if (audio.paused) {
+      await audio.play().catch(() => {});
+    } else {
+      audio.pause();
+    }
+  }, [ensureAudioGraph, loadAndPlayAtIndex]);
+
+  const seekTo = useCallback((ms: number) => {
+    const audio = audioRef.current;
+    if (!audio || !Number.isFinite(ms)) return;
+    const clampedSec = Math.max(0, ms / 1000);
+    audio.currentTime = clampedSec;
+    setPositionMs(ms);
+    positionRef.current = ms;
+  }, []);
+
+  const seekBy = useCallback(
+    (deltaMs: number) => {
+      seekTo(Math.max(0, positionRef.current + deltaMs));
+    },
+    [seekTo],
+  );
+
+  const jumpToQueueIndex = useCallback(
+    async (idx: number) => {
+      if (idx < 0 || idx >= queueRef.current.length) return;
+      await loadAndPlayAtIndex(queueRef.current, idx, 0);
+    },
+    [loadAndPlayAtIndex],
+  );
+
+  const removeFromQueue = useCallback((idx: number) => {
+    setQueue((prev) => {
+      if (idx < 0 || idx >= prev.length) return prev;
+      const next = prev.filter((_, i) => i !== idx);
+      if (idx < indexRef.current) setCurrentIndex((c) => Math.max(0, c - 1));
+      return next;
+    });
+  }, []);
+
+  const clearQueue = useCallback(() => {
+    const audio = audioRef.current;
+    if (audio) {
+      audio.pause();
+      audio.removeAttribute("src");
+    }
+    setQueue([]);
+    setCurrentIndex(-1);
+    setIsPlaying(false);
+    setPlaybackStatus("IDLE");
+  }, []);
+
+  const toggleShuffle = useCallback(() => {
+    setShuffle((s) => !s);
+  }, []);
+
+  const cycleRepeat = useCallback(() => {
+    setRepeatMode((r) => (r === "OFF" ? "ALL" : r === "ALL" ? "ONE" : "OFF"));
+  }, []);
+
+  const downloadTrackOffline = useCallback(
+    async (item: Track | SearchResultItem) => {
+      const track = toTrack(item);
+      if (offlineTracks.some((o) => o.songId === track.songId)) return;
+
+      setDownloadJobs((prev) => ({
+        ...prev,
+        [track.songId]: {
+          songId: track.songId,
+          title: track.title,
+          artist: track.artist,
+          artworkUrl: track.artworkUrl,
+          status: "DOWNLOADING",
+          progress: 0,
+          speedBps: 0,
+          totalBytes: 0,
+          downloadedBytes: 0,
+        },
+      }));
+
+      try {
+        const res = await fetch(
+          `/api/stream/${encodeURIComponent(track.songId)}?quality=${encodeURIComponent(prefsRef.current.audioQuality)}`,
+        );
+        if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+
+        const total = Number(res.headers.get("content-length") || 0);
+        const mimeType = res.headers.get("content-type") || "audio/mp4";
+        const reader = res.body.getReader();
+        const chunks: BlobPart[] = [];
+        let downloaded = 0;
+        let lastTick = performance.now();
+        let lastBytes = 0;
+        let speedBps = 0;
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            chunks.push(new Uint8Array(value));
+            downloaded += value.byteLength;
+            const now = performance.now();
+            if (now - lastTick >= 400) {
+              speedBps = Math.round(((downloaded - lastBytes) * 1000) / (now - lastTick));
+              lastTick = now;
+              lastBytes = downloaded;
+              setDownloadJobs((prev) => ({
+                ...prev,
+                [track.songId]: {
+                  ...prev[track.songId],
+                  progress: total > 0 ? downloaded / total : 0.4,
+                  downloadedBytes: downloaded,
+                  totalBytes: total,
+                  speedBps,
+                },
+              }));
+            }
+          }
+        }
+
+        const blob = new Blob(chunks, { type: mimeType });
+        const meta: OfflineTrackMeta = {
+          songId: track.songId,
+          title: track.title,
+          artist: track.artist,
+          artworkUrl: track.artworkUrl,
+          sizeBytes: blob.size,
+          mimeType,
+          downloadedAt: Date.now(),
+          quality: prefsRef.current.audioQuality,
+        };
+        await dbStore.saveOfflineTrack(meta, blob);
+        await dbStore.upsertTrack(track);
+        setTracks((prev) => (prev.some((t) => t.songId === track.songId) ? prev : [track, ...prev]));
+        setOfflineTracks((prev) => [meta, ...prev.filter((o) => o.songId !== track.songId)]);
+        setDownloadJobs((prev) => ({
+          ...prev,
+          [track.songId]: {
+            ...prev[track.songId],
+            status: "COMPLETED",
+            progress: 1,
+            downloadedBytes: blob.size,
+            totalBytes: blob.size,
+          },
+        }));
+        pushNotification("Download Complete", `${track.title} is now available offline.`, "SUCCESS");
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Download failed";
+        setDownloadJobs((prev) => ({
+          ...prev,
+          [track.songId]: {
+            ...prev[track.songId],
+            status: "FAILED",
+            error: msg,
+          },
+        }));
+        pushNotification("Download Failed", `${track.title}: ${msg}`, "ERROR");
+      }
+    },
+    [offlineTracks, pushNotification],
+  );
+
+  const deleteOfflineTrack = useCallback(async (songId: string) => {
+    await dbStore.deleteOfflineTrack(songId);
+    setOfflineTracks((prev) => prev.filter((o) => o.songId !== songId));
+  }, []);
+
+  const toggleFavorite = useCallback(
+    async (item: Track | SearchResultItem) => {
+      const track = toTrack(item, tracksRef.current.find((t) => t.songId === ("playCount" in item ? item.songId : item.videoId)));
+      await dbStore.upsertTrack(track);
+      setTracks((prev) => (prev.some((t) => t.songId === track.songId) ? prev : [track, ...prev]));
+
+      const isFav = favoriteIds.has(track.songId);
+      const nextSet = new Set(favoriteIds);
+      if (isFav) {
+        nextSet.delete(track.songId);
+        await dbStore.removeFavorite(track.songId);
+      } else {
+        nextSet.add(track.songId);
+        await dbStore.putFavorite(track.songId);
+        if (prefsRef.current.autoDownloadLiked) {
+          void downloadTrackOffline(track);
+        }
+      }
+      setFavoriteIds(nextSet);
+      syncToCloud({ favoriteIds: nextSet });
+    },
+    [downloadTrackOffline, favoriteIds, syncToCloud],
+  );
+
+  const createPlaylist = useCallback(
+    async (name: string) => {
+      const pl: Playlist = {
+        id: `pl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        name: name.trim() || "Untitled Playlist",
+        trackIds: [],
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      await dbStore.putPlaylist(pl);
+      const next = [pl, ...playlists];
+      setPlaylists(next);
+      syncToCloud({ playlists: next });
+      return pl;
+    },
+    [playlists, syncToCloud],
+  );
+
+  const renamePlaylist = useCallback(
+    async (playlistId: string, name: string) => {
+      const next = playlists.map((p) =>
+        p.id === playlistId ? { ...p, name: name.trim() || p.name, updatedAt: Date.now() } : p,
+      );
+      setPlaylists(next);
+      const target = next.find((p) => p.id === playlistId);
+      if (target) await dbStore.putPlaylist(target);
+      syncToCloud({ playlists: next });
+    },
+    [playlists, syncToCloud],
+  );
+
+  const duplicatePlaylist = useCallback(
+    async (playlistId: string) => {
+      const src = playlists.find((p) => p.id === playlistId);
+      if (!src) return;
+      const copy: Playlist = {
+        ...src,
+        id: `pl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        name: `${src.name} (Copy)`,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      await dbStore.putPlaylist(copy);
+      const next = [copy, ...playlists];
+      setPlaylists(next);
+      syncToCloud({ playlists: next });
+    },
+    [playlists, syncToCloud],
+  );
+
+  const deletePlaylist = useCallback(
+    async (playlistId: string) => {
+      await dbStore.deletePlaylist(playlistId);
+      const next = playlists.filter((p) => p.id !== playlistId);
+      setPlaylists(next);
+      syncToCloud({ playlists: next });
+    },
+    [playlists, syncToCloud],
+  );
+
+  const addTrackToPlaylist = useCallback(
+    async (playlistId: string, item: Track | SearchResultItem) => {
+      const track = toTrack(item);
+      await dbStore.upsertTrack(track);
+      setTracks((prev) => (prev.some((t) => t.songId === track.songId) ? prev : [track, ...prev]));
+      const next = playlists.map((p) => {
+        if (p.id !== playlistId) return p;
+        if (p.trackIds.includes(track.songId)) return p;
+        return { ...p, trackIds: [...p.trackIds, track.songId], updatedAt: Date.now() };
+      });
+      setPlaylists(next);
+      const target = next.find((p) => p.id === playlistId);
+      if (target) await dbStore.putPlaylist(target);
+      syncToCloud({ playlists: next });
+    },
+    [playlists, syncToCloud],
+  );
+
+  const removeTrackFromPlaylist = useCallback(
+    async (playlistId: string, songId: string) => {
+      const next = playlists.map((p) =>
+        p.id === playlistId
+          ? { ...p, trackIds: p.trackIds.filter((id) => id !== songId), updatedAt: Date.now() }
+          : p,
+      );
+      setPlaylists(next);
+      const target = next.find((p) => p.id === playlistId);
+      if (target) await dbStore.putPlaylist(target);
+      syncToCloud({ playlists: next });
+    },
+    [playlists, syncToCloud],
+  );
+
+  const addSearchHistory = useCallback((query: string) => {
+    const clean = query.trim();
+    if (!clean) return;
+    setSearchHistory((prev) => [clean, ...prev.filter((q) => q !== clean)].slice(0, 20));
+    void dbStore.putSearchQuery(clean);
+  }, []);
+
+  const deleteSearchHistoryItem = useCallback((query: string) => {
+    setSearchHistory((prev) => prev.filter((q) => q !== query));
+    void dbStore.deleteSearchQuery(query);
+  }, []);
+
+  const clearSearchHistory = useCallback(() => {
+    setSearchHistory([]);
+    void dbStore.clearSearchHistory();
+  }, []);
+
+  const updatePreferences = useCallback(
+    async (patch: Partial<UserPreferences>) => {
+      const next = { ...prefsRef.current, ...patch };
+      setPreferences(next);
+      await dbStore.savePreferences(next);
+      syncToCloud({ preferences: next });
+    },
+    [syncToCloud],
+  );
+
+  // Audio Visualizer + Skip Silence + Periodic Resume Save Loop
+  useEffect(() => {
+    if (!isPlaying) return;
+    let raf = 0;
+    let lastSave = 0;
+
+    const frame = (now: number) => {
+      const graph = graphRef.current;
+      const audio = audioRef.current;
+      if (graph) {
+        const { bars, isSilent } = graph.readBarsAndEnergy(24);
+        setVisualizerBars(bars);
+        if (audio && prefsRef.current.skipSilence && isSilent && audio.currentTime > 1 && audio.duration - audio.currentTime > 2) {
+          audio.playbackRate = 1.85;
+        } else if (audio && audio.playbackRate !== 1) {
+          audio.playbackRate = 1;
+        }
+      }
+      if (audio && now - lastSave > 4000 && indexRef.current >= 0) {
+        lastSave = now;
+        const cur = queueRef.current[indexRef.current];
+        if (cur) {
+          const updated: Track = {
+            ...cur,
+            lastPlayedPositionMs: Math.round(audio.currentTime * 1000),
+            lastPlayedDurationMs: Math.round((audio.duration || 0) * 1000),
+          };
+          void dbStore.upsertTrack(updated);
+          persistQueueSnapshot(queueRef.current, indexRef.current, shuffleRef.current, repeatRef.current, updated.lastPlayedPositionMs);
+        }
+      }
+      raf = window.requestAnimationFrame(frame);
+    };
+    raf = window.requestAnimationFrame(frame);
+    return () => window.cancelAnimationFrame(raf);
+  }, [isPlaying, persistQueueSnapshot]);
+
+  // Sleep Timer countdown
+  useEffect(() => {
+    if (sleepRemainingSec === null) return;
+    if (sleepRemainingSec <= 0) {
+      const t = window.setTimeout(() => {
+        audioRef.current?.pause();
+        setSleepRemainingSec(null);
+        pushNotification("Sleep Timer Finished", "Playback paused cleanly.", "INFO");
+      }, 0);
+      return () => window.clearTimeout(t);
+    }
+    const timer = window.setTimeout(() => {
+      setSleepRemainingSec((s) => (s !== null ? s - 1 : null));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [pushNotification, sleepRemainingSec]);
+
+  // MediaSession hardware / lockscreen controls
+  const currentTrack = currentIndex >= 0 ? (queue[currentIndex] ?? null) : null;
+  useEffect(() => {
+    if (typeof navigator === "undefined" || !("mediaSession" in navigator) || !currentTrack) return;
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: currentTrack.title,
+      artist: currentTrack.artist,
+      album: "Infinity Stream",
+      artwork: currentTrack.artworkUrl
+        ? [{ src: currentTrack.artworkUrl, sizes: "512x512", type: "image/jpeg" }]
+        : [],
+    });
+    navigator.mediaSession.setActionHandler("play", () => void togglePlayPause());
+    navigator.mediaSession.setActionHandler("pause", () => void togglePlayPause());
+    navigator.mediaSession.setActionHandler("previoustrack", () => void skipPrevious());
+    navigator.mediaSession.setActionHandler("nexttrack", () => void skipNext());
+    navigator.mediaSession.setActionHandler("seekto", (d) => {
+      if (typeof d.seekTime === "number") seekTo(d.seekTime * 1000);
+    });
+  }, [currentTrack, seekTo, skipNext, skipPrevious, togglePlayPause]);
+
+  const refreshDiagnostics = useCallback(async () => {
+    const r = await fetch("/api/engine/self-heal");
+    const d = (await r.json()) as { diagnostics?: EngineDiagnostics };
+    if (d.diagnostics) setDiagnostics(d.diagnostics);
+  }, []);
+
+  const triggerSelfHeal = useCallback(async () => {
+    setSelfHealing(true);
+    try {
+      const r = await fetch("/api/engine/self-heal", { method: "POST" });
+      const d = (await r.json()) as { ok?: boolean; diagnostics?: EngineDiagnostics; error?: string };
+      if (d.diagnostics) setDiagnostics(d.diagnostics);
+      if (d.ok) {
+        pushNotification("Self-Heal Complete", d.diagnostics?.lastHealResult || "YT extractors synced.", "SUCCESS");
+      } else {
+        pushNotification("Self-Heal Issue", d.error || "Check network connection.", "ERROR");
+      }
+    } finally {
+      setSelfHealing(false);
+    }
+  }, [pushNotification]);
+
+  const installPwa = useCallback(async () => {
+    if (!installEvent) return;
+    await installEvent.prompt();
+    const res = await installEvent.userChoice;
+    if (res.outcome === "accepted") setInstallEvent(null);
+  }, [installEvent]);
+
+  const value = useMemo<MusicContextValue>(
+    () => ({
+      hydrated,
+      tracks,
+      favoriteIds,
+      playlists,
+      events,
+      searchHistory,
+      offlineTracks,
+      downloadJobs,
+      preferences,
+      notifications,
+      cloudUser,
+      firebaseConfigured,
+      isOnline,
+      queue,
+      currentIndex,
+      currentTrack,
+      isPlaying,
+      playbackStatus,
+      playbackError,
+      positionMs,
+      durationMs,
+      shuffle,
+      repeatMode,
+      sleepRemainingSec,
+      visualizerBars,
+      diagnostics,
+      selfHealing,
+      canInstallPwa: Boolean(installEvent),
+      installPwa,
+      playTrack,
+      playQueue,
+      playNextInQueue,
+      enqueueTrack,
+      togglePlayPause,
+      skipNext,
+      skipPrevious,
+      seekTo,
+      seekBy,
+      jumpToQueueIndex,
+      removeFromQueue,
+      clearQueue,
+      toggleShuffle,
+      cycleRepeat,
+      toggleFavorite,
+      createPlaylist,
+      renamePlaylist,
+      duplicatePlaylist,
+      deletePlaylist,
+      addTrackToPlaylist,
+      removeTrackFromPlaylist,
+      downloadTrackOffline,
+      deleteOfflineTrack,
+      addSearchHistory,
+      deleteSearchHistoryItem,
+      clearSearchHistory,
+      updatePreferences,
+      startSleepTimer: (mins: number) => setSleepRemainingSec(Math.max(1, Math.round(mins)) * 60),
+      cancelSleepTimer: () => setSleepRemainingSec(null),
+      clearNotifications: () => setNotifications([]),
+      pushNotification,
+      refreshDiagnostics,
+      triggerSelfHeal,
+      signInWithGoogle: async () => {
+        await signInCloudGoogle();
+      },
+      signOutGoogle: signOutCloud,
+      exportBackup: dbStore.exportBackup,
+      importBackup: async (raw) => {
+        await dbStore.importBackup(raw);
+        const snap = await loadInitialLibrarySnapshot();
+        setTracks(snap.tracks);
+        setFavoriteIds(new Set(snap.favoriteIds));
+        setPlaylists(snap.playlists);
+        setEvents(snap.events);
+        setPreferences(snap.preferences);
+      },
+    }),
+    [
+      addSearchHistory,
+      addTrackToPlaylist,
+      clearQueue,
+      clearSearchHistory,
+      cloudUser,
+      createPlaylist,
+      currentIndex,
+      currentTrack,
+      cycleRepeat,
+      deleteOfflineTrack,
+      deletePlaylist,
+      deleteSearchHistoryItem,
+      diagnostics,
+      downloadJobs,
+      downloadTrackOffline,
+      duplicatePlaylist,
+      durationMs,
+      enqueueTrack,
+      events,
+      favoriteIds,
+      firebaseConfigured,
+      hydrated,
+      installEvent,
+      installPwa,
+      isOnline,
+      isPlaying,
+      jumpToQueueIndex,
+      notifications,
+      offlineTracks,
+      playNextInQueue,
+      playQueue,
+      playTrack,
+      playbackError,
+      playbackStatus,
+      playlists,
+      positionMs,
+      preferences,
+      pushNotification,
+      queue,
+      refreshDiagnostics,
+      removeFromQueue,
+      removeTrackFromPlaylist,
+      renamePlaylist,
+      repeatMode,
+      searchHistory,
+      seekBy,
+      seekTo,
+      selfHealing,
+      shuffle,
+      skipNext,
+      skipPrevious,
+      sleepRemainingSec,
+      toggleFavorite,
+      togglePlayPause,
+      toggleShuffle,
+      tracks,
+      triggerSelfHeal,
+      updatePreferences,
+      visualizerBars,
+    ],
+  );
+
+  return (
+    <MusicContext.Provider value={value}>
+      {children}
+      <audio
+        ref={audioRef}
+        crossOrigin="anonymous"
+        preload="auto"
+        onLoadedMetadata={() => {
+          const audio = audioRef.current;
+          if (!audio) return;
+          if (pendingResumeMsRef.current > 1000 && audio.duration > pendingResumeMsRef.current / 1000 + 2) {
+            audio.currentTime = pendingResumeMsRef.current / 1000;
+          }
+          pendingResumeMsRef.current = 0;
+        }}
+        onWaiting={() => setPlaybackStatus("BUFFERING")}
+        onPlaying={() => {
+          setIsPlaying(true);
+          setPlaybackStatus("PLAYING");
+        }}
+        onPause={() => {
+          setIsPlaying(false);
+          setPlaybackStatus((s) => (s === "EXTRACTING" || s === "PREPARING" ? s : "PAUSED"));
+          const cur = queueRef.current[indexRef.current];
+          if (cur && audioRef.current && !audioRef.current.ended) {
+            recordListeningEvent(cur, "PAUSE", positionRef.current, durationRef.current);
+          }
+        }}
+        onTimeUpdate={() => {
+          const audio = audioRef.current;
+          if (!audio) return;
+          const pos = Math.round(audio.currentTime * 1000);
+          const dur = Math.round((audio.duration || 0) * 1000);
+          positionRef.current = pos;
+          durationRef.current = dur;
+          setPositionMs(pos);
+          setDurationMs(dur);
+        }}
+        onEnded={() => {
+          const cur = queueRef.current[indexRef.current];
+          if (cur) {
+            recordListeningEvent(cur, "COMPLETE", durationRef.current, durationRef.current);
+          }
+          void skipNext();
+        }}
+        onError={() => {
+          const cur = queueRef.current[indexRef.current];
+          if (!cur) return;
+          const attempts = retryAttemptRef.current[cur.songId] ?? 0;
+          if (attempts < 1) {
+            retryAttemptRef.current[cur.songId] = attempts + 1;
+            void triggerSelfHeal().then(() => loadAndPlayAtIndex(queueRef.current, indexRef.current, positionRef.current));
+            return;
+          }
+          setPlaybackStatus("ERROR");
+          setPlaybackError("Track failed after auto self-heal — skipping next.");
+          setIsPlaying(false);
+          window.setTimeout(() => void skipNext(), 1200);
+        }}
+      />
+    </MusicContext.Provider>
+  );
+}

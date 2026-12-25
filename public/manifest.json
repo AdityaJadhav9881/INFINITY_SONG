@@ -1,0 +1,25 @@
+{
+  "name": "Infinity Stream — Music that feels",
+  "short_name": "Infinity Stream",
+  "description": "Ad-free music streaming that feels — powered by self-healing YouTube extraction, Infinite Mix, Time Machine, and offline downloads.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#09090B",
+  "theme_color": "#09090B",
+  "categories": ["music", "entertainment"],
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

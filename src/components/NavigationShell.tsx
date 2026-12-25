@@ -1,0 +1,134 @@
+"use client";
+
+import {
+  Clock,
+  Download,
+  Home,
+  Library,
+  Orbit,
+  Search,
+  Settings,
+  Smartphone,
+} from "lucide-react";
+import { useMusic } from "@/context/MusicContext";
+import type { NavTab } from "@/lib/types";
+
+const PRIMARY_TABS: Array<{ id: NavTab; label: string; icon: typeof Home }> = [
+  { id: "home", label: "Home", icon: Home },
+  { id: "search", label: "Search", icon: Search },
+  { id: "library", label: "Library", icon: Library },
+  { id: "downloads", label: "Downloads", icon: Download },
+  { id: "settings", label: "Settings", icon: Settings },
+];
+
+const EXTRA_TABS: Array<{ id: NavTab; label: string; icon: typeof Home }> = [
+  { id: "timemachine", label: "Time Machine", icon: Clock },
+  { id: "galaxy", label: "Music Galaxy", icon: Orbit },
+];
+
+export default function NavigationShell({
+  activeTab,
+  onSelectTab,
+}: {
+  activeTab: NavTab;
+  onSelectTab: (tab: NavTab) => void;
+}) {
+  const { canInstallPwa, installPwa, currentTrack } = useMusic();
+
+  return (
+    <>
+      {/* Desktop Left Glass Rail */}
+      <aside className="mf-glass fixed top-4 bottom-4 left-4 z-30 hidden w-60 flex-col justify-between rounded-3xl p-4 md:flex">
+        <div>
+          <div className="mb-6 flex items-center gap-3 px-2">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src="/icons/icon-192.png" alt="Infinity Stream" className="h-9 w-9 rounded-xl shadow" />
+            <div className="min-w-0">
+              <p className="truncate text-sm font-extrabold tracking-tight">Infinity Stream</p>
+              <p className="truncate text-[10px] font-medium tracking-wider text-[var(--mf-accent)] uppercase">
+                Music that feels
+              </p>
+            </div>
+          </div>
+
+          <nav className="space-y-1">
+            {[...PRIMARY_TABS, ...EXTRA_TABS].map((tab) => {
+              const Icon = tab.icon;
+              const selected = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => onSelectTab(tab.id)}
+                  className={`flex w-full items-center gap-3 rounded-2xl px-3.5 py-2.5 text-left text-xs font-bold transition ${
+                    selected
+                      ? "bg-[var(--mf-accent)]/18 text-[var(--mf-text)] ring-1 ring-[var(--mf-accent)]/40"
+                      : "text-[var(--mf-text-secondary)] hover:bg-white/5 hover:text-[var(--mf-text)]"
+                  }`}
+                >
+                  <Icon
+                    className={`h-4 w-4 ${selected ? "text-[var(--mf-accent)]" : "opacity-75"}`}
+                  />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        <div className="space-y-2 pb-2">
+          {canInstallPwa && (
+            <button
+              type="button"
+              onClick={() => void installPwa()}
+              className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[var(--mf-accent)] px-3 py-2.5 text-xs font-extrabold text-white shadow-lg shadow-indigo-500/25 transition hover:brightness-110"
+            >
+              <Smartphone className="h-4 w-4" />
+              Install App
+            </button>
+          )}
+          <div className="rounded-2xl border border-[var(--mf-border)] bg-white/5 px-3 py-2 text-[10px] text-[var(--mf-text-secondary)]">
+            Ad-free InnerTube + Self-Heal Audio Engine
+          </div>
+        </div>
+      </aside>
+
+      {/* Mobile Floating Glass Bottom Navigation */}
+      <nav
+        className={`mf-glass-mid fixed inset-x-3 bottom-3 z-30 rounded-3xl px-2 py-1.5 shadow-2xl md:hidden ${
+          currentTrack ? "" : ""
+        }`}
+      >
+        <div className="grid grid-cols-5 items-center gap-1">
+          {PRIMARY_TABS.map((tab) => {
+            const Icon = tab.icon;
+            const selected = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => onSelectTab(tab.id)}
+                className="flex flex-col items-center justify-center gap-0.5 rounded-2xl py-1.5 transition"
+              >
+                <div
+                  className={`flex h-7 w-9 items-center justify-center rounded-xl transition ${
+                    selected ? "bg-[var(--mf-accent)]/18 text-[var(--mf-accent)]" : "text-[var(--mf-text-tertiary)]"
+                  }`}
+                >
+                  <Icon className="h-4 w-4" />
+                </div>
+                <span
+                  className={`text-[10px] ${
+                    selected ? "font-bold text-[var(--mf-accent)]" : "text-[var(--mf-text-tertiary)]"
+                  }`}
+                >
+                  {tab.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+    </>
+  );
+}

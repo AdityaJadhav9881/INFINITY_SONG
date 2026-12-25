@@ -1,0 +1,98 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="dark"] {
+  --mf-bg: #09090b;
+  --mf-glass-low: rgba(255, 255, 255, 0.06);
+  --mf-glass-mid: rgba(255, 255, 255, 0.11);
+  --mf-glass-high: rgba(255, 255, 255, 0.18);
+  --mf-dialog: #16161c;
+  --mf-text: #f5f5f7;
+  --mf-text-secondary: #a1a3ad;
+  --mf-text-tertiary: #666873;
+  --mf-accent: #7c6cff;
+  --mf-accent-strong: #6757e8;
+  --mf-secondary: #ffb86b;
+  --mf-tertiary: #22d3ee;
+  --mf-emerald: #1ed760;
+  --mf-error: #ef4444;
+  --mf-border: rgba(255, 255, 255, 0.11);
+}
+
+[data-theme="light"] {
+  --mf-bg: #f6f6fa;
+  --mf-glass-low: rgba(15, 23, 42, 0.045);
+  --mf-glass-mid: rgba(15, 23, 42, 0.08);
+  --mf-glass-high: rgba(15, 23, 42, 0.13);
+  --mf-dialog: #ffffff;
+  --mf-text: #0f172a;
+  --mf-text-secondary: #475569;
+  --mf-text-tertiary: #788292;
+  --mf-accent: #5b4ce8;
+  --mf-accent-strong: #4a3bd6;
+  --mf-secondary: #d97706;
+  --mf-tertiary: #0284c7;
+  --mf-emerald: #15803d;
+  --mf-error: #dc2626;
+  --mf-border: rgba(15, 23, 42, 0.10);
+}
+
+html,
+body {
+  background-color: var(--mf-bg);
+  color: var(--mf-text);
+  overflow-x: hidden;
+  -webkit-tap-highlight-color: transparent;
+}
+
+@keyframes mfAuraBreath {
+  0%,
+  100% {
+    opacity: 0.78;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.04);
+  }
+}
+
+.mf-aura-backdrop {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background:
+    radial-gradient(68vw 46vh at 50% -6%, rgba(124, 108, 255, 0.24), transparent 70%),
+    radial-gradient(45vw 42vh at 0% 56%, rgba(124, 108, 255, 0.10), transparent 70%),
+    radial-gradient(45vw 42vh at 100% 56%, rgba(34, 211, 238, 0.09), transparent 70%),
+    radial-gradient(58vw 36vh at 50% 105%, rgba(255, 184, 107, 0.10), transparent 72%);
+  animation: mfAuraBreath 6.4s ease-in-out infinite;
+}
+
+.mf-glass {
+  background: var(--mf-glass-low);
+  border: 1px solid var(--mf-border);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+.mf-glass-mid {
+  background: var(--mf-glass-mid);
+  border: 1px solid var(--mf-border);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+}
+
+/* Custom sleek scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(124, 108, 255, 0.28);
+  border-radius: 999px;
+}

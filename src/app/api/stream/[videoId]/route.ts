@@ -1,0 +1,121 @@
+import { NextRequest, NextResponse } from "next/server";
+import {
+  invalidateCachedStream,
+  normalizeVideoId,
+  resolveAudioStream,
+} from "@/lib/ytEngine";
+import type { AudioQuality } from "@/lib/types";
+
+export const dynamic = "force-dynamic";
+
+async function proxyAudioRequest(req: NextRequest, videoId: string) {
+  const qualityParam = (req.nextUrl.searchParams.get("quality") || "High") as AudioQuality;
+  const quality: AudioQuality =
+    qualityParam === "Low" || qualityParam === "Medium" || qualityParam === "Lossless"
+      ? qualityParam
+      : "High";
+  const downloadName = req.nextUrl.searchParams.get("downloadName");
+  const rangeHeader = req.headers.get("range");
+
+  let streamInfo = await resolveAudioStream(videoId, quality);
+
+  const fetchUpstream = async (info: typeof streamInfo) => {
+    const hdrs: Record<string, string> = {
+      "User-Agent": info.userAgent,
+      Accept: "*/*",
+    };
+    if (rangeHeader) hdrs.Range = rangeHeader;
+    const ac = new AbortController();
+    const connectTimer = setTimeout(() => ac.abort(new Error("Upstream connect timeout")), 15_000);
+    const onReqAbort = () => ac.abort();
+    req.signal.addEventListener("abort", onReqAbort, { once: true });
+    try {
+      const res = await fetch(info.url, { headers: hdrs, signal: ac.signal });
+      clearTimeout(connectTimer);
+      return res;
+    } catch (err) {
+      clearTimeout(connectTimer);
+      throw err;
+    }
+  };
+
+  let upstream = await fetchUpstream(streamInfo);
+
+  // Self-heal retry once if googlevideo link expired or returned 403
+  if (upstream.status === 403 || upstream.status === 410 || upstream.status === 404) {
+    invalidateCachedStream(videoId);
+    streamInfo = await resolveAudioStream(videoId, quality, true);
+    upstream = await fetchUpstream(streamInfo);
+  }
+
+  if (!upstream.ok && upstream.status !== 206) {
+    return NextResponse.json(
+      { ok: false, error: `Upstream audio returned HTTP ${upstream.status}` },
+      { status: 502 },
+    );
+  }
+
+  const outHeaders = new Headers();
+  outHeaders.set(
+    "Content-Type",
+    upstream.headers.get("content-type") || streamInfo.mimeType || "audio/mp4",
+  );
+  outHeaders.set("Accept-Ranges", upstream.headers.get("accept-ranges") || "bytes");
+  const cl = upstream.headers.get("content-length");
+  if (cl) outHeaders.set("Content-Length", cl);
+  const cr = upstream.headers.get("content-range");
+  if (cr) outHeaders.set("Content-Range", cr);
+  outHeaders.set("Cache-Control", "private, max-age=1800");
+  if (downloadName) {
+    const safeName = downloadName.replace(/[^a-zA-Z0-9._\s-]/g, "").trim() || `${videoId}.m4a`;
+    const ext = streamInfo.mimeType.includes("webm") ? ".webm" : ".m4a";
+    const finalName = safeName.endsWith(ext) ? safeName : `${safeName}${ext}`;
+    outHeaders.set("Content-Disposition", `attachment; filename="${finalName}"`);
+  }
+
+  return new Response(upstream.body, {
+    status: upstream.status,
+    headers: outHeaders,
+  });
+}
+
+export async function GET(
+  req: NextRequest,
+  context: { params: Promise<{ videoId: string }> },
+) {
+  try {
+    const { videoId: rawId } = await context.params;
+    const videoId = normalizeVideoId(rawId);
+    if (!videoId) {
+      return NextResponse.json({ ok: false, error: "Invalid videoId" }, { status: 400 });
+    }
+    return await proxyAudioRequest(req, videoId);
+  } catch (err) {
+    return NextResponse.json(
+      { ok: false, error: err instanceof Error ? err.message : "Stream extraction failed" },
+      { status: 502 },
+    );
+  }
+}
+
+export async function HEAD(
+  req: NextRequest,
+  context: { params: Promise<{ videoId: string }> },
+) {
+  try {
+    const { videoId: rawId } = await context.params;
+    const videoId = normalizeVideoId(rawId);
+    if (!videoId) return new Response(null, { status: 400 });
+    const qualityParam = (req.nextUrl.searchParams.get("quality") || "High") as AudioQuality;
+    const streamInfo = await resolveAudioStream(videoId, qualityParam);
+    const headers = new Headers();
+    headers.set("Content-Type", streamInfo.mimeType);
+    headers.set("Accept-Ranges", "bytes");
+    if (streamInfo.contentLength > 0) {
+      headers.set("Content-Length", String(streamInfo.contentLength));
+    }
+    return new Response(null, { status: 200, headers });
+  } catch {
+    return new Response(null, { status: 502 });
+  }
+}
