@@ -740,13 +740,18 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
       if (!track || !audioRef.current) return;
 
       stopYtBridge();
+      const startMs = resumePosMs > 1000 ? resumePosMs : 0;
       setPlaybackError(null);
       setPlaybackStatus("EXTRACTING");
       setCurrentIndex(index);
       indexRef.current = index;
       lastRecordedSongRef.current = null;
-      pendingResumeMsRef.current = resumePosMs > 1000 ? resumePosMs : 0;
-      persistQueueSnapshot(items, index, shuffleRef.current, repeatRef.current, resumePosMs);
+      positionRef.current = startMs;
+      durationRef.current = 0;
+      setPositionMs(startMs);
+      setDurationMs(0);
+      pendingResumeMsRef.current = startMs;
+      persistQueueSnapshot(items, index, shuffleRef.current, repeatRef.current, startMs);
 
       const audio = audioRef.current;
       ensureAudioGraph();
@@ -860,7 +865,7 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
       const nextQueue = [track];
       setQueue(nextQueue);
       queueRef.current = nextQueue;
-      await loadAndPlayAtIndex(nextQueue, 0, track.lastPlayedPositionMs > 5000 && track.lastPlayedPositionMs < (track.lastPlayedDurationMs - 8000) ? track.lastPlayedPositionMs : 0);
+      await loadAndPlayAtIndex(nextQueue, 0, 0);
       if (opts?.autoFillUpNext !== false) {
         void fillUpNextFromTrack(track);
       }
@@ -1935,7 +1940,9 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
           if (usingYtBridgeRef.current) return;
           const cur = queueRef.current[indexRef.current];
           if (!cur) return;
-          startYtBridgePlayback(cur, positionRef.current);
+          const startMs = pendingResumeMsRef.current;
+          pendingResumeMsRef.current = 0;
+          startYtBridgePlayback(cur, startMs);
         }}
       />
     </MusicContext.Provider>
