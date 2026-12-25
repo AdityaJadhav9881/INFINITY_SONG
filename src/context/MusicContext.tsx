@@ -26,6 +26,7 @@ import {
 } from "@/lib/firebaseSync";
 import type {
   AppNotification,
+  AudioQuality,
   DownloadJob,
   EngineDiagnostics,
   ListeningEvent,
@@ -41,6 +42,47 @@ import type {
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
   userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
+}
+
+interface YtPlayerLike {
+  playVideo: () => void;
+  pauseVideo: () => void;
+  seekTo: (sec: number, allowSeekAhead?: boolean) => void;
+  getCurrentTime: () => number;
+  getDuration: () => number;
+  getPlayerState: () => number;
+  loadVideoById: (id: string, startSeconds?: number) => void;
+  stopVideo: () => void;
+  destroy: () => void;
+}
+
+declare global {
+  interface Window {
+    YT?: {
+      Player: new (
+        el: string | HTMLElement,
+        opts: {
+          height?: string;
+          width?: string;
+          videoId?: string;
+          playerVars?: Record<string, string | number>;
+          events?: {
+            onReady?: (e: { target: YtPlayerLike }) => void;
+            onStateChange?: (e: { data: number; target: YtPlayerLike }) => void;
+            onError?: (e: { data: number }) => void;
+          };
+        },
+      ) => YtPlayerLike;
+    };
+    onYouTubeIframeAPIReady?: () => void;
+  }
+}
+
+function buildStreamUrl(track: Track, quality: AudioQuality): string {
+  const qs = new URLSearchParams({ quality });
+  if (track.title) qs.set("title", track.title);
+  if (track.artist) qs.set("artist", track.artist);
+  return `/api/stream/${encodeURIComponent(track.songId)}?${qs.toString()}`;
 }
 
 interface MusicContextValue {
@@ -179,6 +221,11 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const graphRef = useRef<WebAudioGraph | null>(null);
   const activeObjectUrlRef = useRef<string | null>(null);
+  const ytHostRef = useRef<HTMLDivElement | null>(null);
+  const ytPlayerRef = useRef<YtPlayerLike | null>(null);
+  const usingYtBridgeRef = useRef(false);
+  const ytPollTimerRef = useRef<number | null>(null);
+  const consecutiveErrorRef = useRef(0);
   const queueRef = useRef<Track[]>([]);
   const indexRef = useRef<number>(-1);
   const tracksRef = useRef<Track[]>([]);
@@ -396,11 +443,25 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     void graphRef.current?.resumeIfSuspended();
   }, []);
 
+  const stopYtBridge = useCallback(() => {
+    usingYtBridgeRef.current = false;
+    if (ytPollTimerRef.current !== null) {
+      window.clearInterval(ytPollTimerRef.current);
+      ytPollTimerRef.current = null;
+    }
+    try {
+      ytPlayerRef.current?.stopVideo();
+    } catch {
+      // Ignore
+    }
+  }, []);
+
   const loadAndPlayAtIndex = useCallback(
     async (items: Track[], index: number, resumePosMs = 0) => {
       const track = items[index];
       if (!track || !audioRef.current) return;
 
+      stopYtBridge();
       setPlaybackError(null);
       setPlaybackStatus("EXTRACTING");
       setCurrentIndex(index);
@@ -424,12 +485,13 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
           srcUrl = URL.createObjectURL(offlineBlob);
           activeObjectUrlRef.current = srcUrl;
         } else {
-          srcUrl = `/api/stream/${encodeURIComponent(track.songId)}?quality=${encodeURIComponent(prefsRef.current.audioQuality)}`;
+          srcUrl = buildStreamUrl(track, prefsRef.current.audioQuality);
         }
 
         setPlaybackStatus("PREPARING");
         audio.src = srcUrl;
         await audio.play();
+        consecutiveErrorRef.current = 0;
         setIsPlaying(true);
         setPlaybackStatus("PLAYING");
         retryAttemptRef.current[track.songId] = 0;
@@ -451,14 +513,10 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
           // User switched tracks mid-load; the newer call owns state
           return;
         }
-        const msg = err instanceof Error ? err.message : "Could not play audio stream";
-        setPlaybackStatus("ERROR");
-        setPlaybackError(msg);
-        setIsPlaying(false);
-        recordListeningEvent(track, "ERROR", positionRef.current, durationRef.current);
+        // Let <audio onError> engage residential YouTube IFrame bridge if audio failed
       }
     },
-    [ensureAudioGraph, persistQueueSnapshot, recordListeningEvent],
+    [ensureAudioGraph, persistQueueSnapshot, recordListeningEvent, stopYtBridge],
   );
 
   const fillUpNextFromTrack = useCallback(async (seedTrack: Track) => {
@@ -578,6 +636,14 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
   }, [fillUpNextFromTrack, loadAndPlayAtIndex, recordListeningEvent]);
 
   const skipPrevious = useCallback(async () => {
+    if (usingYtBridgeRef.current && ytPlayerRef.current) {
+      const curSec = ytPlayerRef.current.getCurrentTime?.() ?? 0;
+      if (curSec > 4) {
+        ytPlayerRef.current.seekTo(0, true);
+        setPositionMs(0);
+        return;
+      }
+    }
     const audio = audioRef.current;
     if (audio && audio.currentTime > 4) {
       audio.currentTime = 0;
@@ -592,6 +658,15 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
   }, [loadAndPlayAtIndex]);
 
   const togglePlayPause = useCallback(async () => {
+    if (usingYtBridgeRef.current && ytPlayerRef.current) {
+      const st = ytPlayerRef.current.getPlayerState?.();
+      if (st === 1) {
+        ytPlayerRef.current.pauseVideo();
+      } else {
+        ytPlayerRef.current.playVideo();
+      }
+      return;
+    }
     const audio = audioRef.current;
     if (!audio) return;
     ensureAudioGraph();
@@ -607,9 +682,16 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
   }, [ensureAudioGraph, loadAndPlayAtIndex]);
 
   const seekTo = useCallback((ms: number) => {
-    const audio = audioRef.current;
-    if (!audio || !Number.isFinite(ms)) return;
+    if (!Number.isFinite(ms)) return;
     const clampedSec = Math.max(0, ms / 1000);
+    if (usingYtBridgeRef.current && ytPlayerRef.current) {
+      ytPlayerRef.current.seekTo(clampedSec, true);
+      setPositionMs(ms);
+      positionRef.current = ms;
+      return;
+    }
+    const audio = audioRef.current;
+    if (!audio) return;
     audio.currentTime = clampedSec;
     setPositionMs(ms);
     positionRef.current = ms;
@@ -640,6 +722,7 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const clearQueue = useCallback(() => {
+    stopYtBridge();
     const audio = audioRef.current;
     if (audio) {
       audio.pause();
@@ -649,7 +732,7 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     setCurrentIndex(-1);
     setIsPlaying(false);
     setPlaybackStatus("IDLE");
-  }, []);
+  }, [stopYtBridge]);
 
   const toggleShuffle = useCallback(() => {
     setShuffle((s) => !s);
@@ -680,9 +763,7 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
       }));
 
       try {
-        const res = await fetch(
-          `/api/stream/${encodeURIComponent(track.songId)}?quality=${encodeURIComponent(prefsRef.current.audioQuality)}`,
-        );
+        const res = await fetch(buildStreamUrl(track, prefsRef.current.audioQuality));
         if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
 
         const total = Number(res.headers.get("content-length") || 0);
@@ -1156,9 +1237,109 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     ],
   );
 
+  const startYtBridgePlayback = useCallback(
+    (track: Track, startMs = 0) => {
+      if (typeof window === "undefined" || !ytHostRef.current) return;
+      usingYtBridgeRef.current = true;
+      setPlaybackError(null);
+      setPlaybackStatus("PREPARING");
+
+      const attachPoll = (player: YtPlayerLike) => {
+        if (ytPollTimerRef.current !== null) window.clearInterval(ytPollTimerRef.current);
+        ytPollTimerRef.current = window.setInterval(() => {
+          if (!usingYtBridgeRef.current) return;
+          try {
+            const curMs = Math.round((player.getCurrentTime?.() ?? 0) * 1000);
+            const durMs = Math.round((player.getDuration?.() ?? 0) * 1000);
+            positionRef.current = curMs;
+            durationRef.current = durMs;
+            setPositionMs(curMs);
+            if (durMs > 0) setDurationMs(durMs);
+          } catch {
+            // Ignore transient bridge poll error
+          }
+        }, 500);
+      };
+
+      const initOrLoad = () => {
+        if (!window.YT?.Player || !ytHostRef.current) return;
+        const startSec = Math.max(0, Math.floor(startMs / 1000));
+        if (ytPlayerRef.current) {
+          ytPlayerRef.current.loadVideoById(track.songId, startSec);
+          attachPoll(ytPlayerRef.current);
+          return;
+        }
+        ytPlayerRef.current = new window.YT.Player(ytHostRef.current, {
+          height: "1",
+          width: "1",
+          videoId: track.songId,
+          playerVars: { autoplay: 1, controls: 0, disablekb: 1, rel: 0, playsinline: 1, start: startSec },
+          events: {
+            onReady: ({ target }) => {
+              target.playVideo();
+              attachPoll(target);
+            },
+            onStateChange: ({ data, target }) => {
+              if (!usingYtBridgeRef.current) return;
+              if (data === 1) {
+                consecutiveErrorRef.current = 0;
+                setIsPlaying(true);
+                setPlaybackStatus("PLAYING");
+                const durMs = Math.round((target.getDuration?.() ?? 0) * 1000);
+                if (durMs > 0) {
+                  durationRef.current = durMs;
+                  setDurationMs(durMs);
+                }
+              } else if (data === 2) {
+                setIsPlaying(false);
+                setPlaybackStatus("PAUSED");
+              } else if (data === 3) {
+                setPlaybackStatus("BUFFERING");
+              } else if (data === 0) {
+                const cur = queueRef.current[indexRef.current];
+                if (cur) recordListeningEvent(cur, "COMPLETE", durationRef.current, durationRef.current);
+                void skipNext();
+              }
+            },
+            onError: () => {
+              if (!usingYtBridgeRef.current) return;
+              stopYtBridge();
+              consecutiveErrorRef.current += 1;
+              setPlaybackStatus("ERROR");
+              setPlaybackError("Track unavailable for streaming.");
+              setIsPlaying(false);
+              if (consecutiveErrorRef.current < 2) {
+                window.setTimeout(() => void skipNext(), 1200);
+              }
+            },
+          },
+        });
+      };
+
+      if (window.YT?.Player) {
+        initOrLoad();
+      } else {
+        window.onYouTubeIframeAPIReady = initOrLoad;
+        if (!document.querySelector('script[src="https://www.youtube.com/iframe_api"]')) {
+          const s = document.createElement("script");
+          s.src = "https://www.youtube.com/iframe_api";
+          s.async = true;
+          document.head.appendChild(s);
+        }
+      }
+    },
+    [recordListeningEvent, skipNext, stopYtBridge],
+  );
+
   return (
     <MusicContext.Provider value={value}>
       {children}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed bottom-0 left-0 h-px w-px overflow-hidden opacity-0"
+      >
+        <div ref={ytHostRef} />
+      </div>
       <audio
         ref={audioRef}
         crossOrigin="anonymous"
@@ -1171,12 +1352,16 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
           }
           pendingResumeMsRef.current = 0;
         }}
-        onWaiting={() => setPlaybackStatus("BUFFERING")}
+        onWaiting={() => {
+          if (!usingYtBridgeRef.current) setPlaybackStatus("BUFFERING");
+        }}
         onPlaying={() => {
+          consecutiveErrorRef.current = 0;
           setIsPlaying(true);
           setPlaybackStatus("PLAYING");
         }}
         onPause={() => {
+          if (usingYtBridgeRef.current) return;
           setIsPlaying(false);
           setPlaybackStatus((s) => (s === "EXTRACTING" || s === "PREPARING" ? s : "PAUSED"));
           const cur = queueRef.current[indexRef.current];
@@ -1185,6 +1370,7 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
           }
         }}
         onTimeUpdate={() => {
+          if (usingYtBridgeRef.current) return;
           const audio = audioRef.current;
           if (!audio) return;
           const pos = Math.round(audio.currentTime * 1000);
@@ -1195,6 +1381,7 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
           setDurationMs(dur);
         }}
         onEnded={() => {
+          if (usingYtBridgeRef.current) return;
           const cur = queueRef.current[indexRef.current];
           if (cur) {
             recordListeningEvent(cur, "COMPLETE", durationRef.current, durationRef.current);
@@ -1202,18 +1389,10 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
           void skipNext();
         }}
         onError={() => {
+          if (usingYtBridgeRef.current) return;
           const cur = queueRef.current[indexRef.current];
           if (!cur) return;
-          const attempts = retryAttemptRef.current[cur.songId] ?? 0;
-          if (attempts < 1) {
-            retryAttemptRef.current[cur.songId] = attempts + 1;
-            void triggerSelfHeal().then(() => loadAndPlayAtIndex(queueRef.current, indexRef.current, positionRef.current));
-            return;
-          }
-          setPlaybackStatus("ERROR");
-          setPlaybackError("Track failed after auto self-heal — skipping next.");
-          setIsPlaying(false);
-          window.setTimeout(() => void skipNext(), 1200);
+          startYtBridgePlayback(cur, positionRef.current);
         }}
       />
     </MusicContext.Provider>

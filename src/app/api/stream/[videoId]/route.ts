@@ -15,9 +15,12 @@ async function proxyAudioRequest(req: NextRequest, videoId: string) {
       ? qualityParam
       : "High";
   const downloadName = req.nextUrl.searchParams.get("downloadName");
+  const hintTitle = req.nextUrl.searchParams.get("title") || undefined;
+  const hintArtist = req.nextUrl.searchParams.get("artist") || undefined;
+  const hints = hintTitle || hintArtist ? { title: hintTitle, artist: hintArtist } : undefined;
   const rangeHeader = req.headers.get("range");
 
-  let streamInfo = await resolveAudioStream(videoId, quality);
+  let streamInfo = await resolveAudioStream(videoId, quality, true, hints);
 
   const fetchUpstream = async (info: typeof streamInfo) => {
     const hdrs: Record<string, string> = {
@@ -44,7 +47,7 @@ async function proxyAudioRequest(req: NextRequest, videoId: string) {
   // Self-heal retry once if googlevideo link expired or returned 403
   if (upstream.status === 403 || upstream.status === 410 || upstream.status === 404) {
     invalidateCachedStream(videoId);
-    streamInfo = await resolveAudioStream(videoId, quality, true);
+    streamInfo = await resolveAudioStream(videoId, quality, true, hints);
     upstream = await fetchUpstream(streamInfo);
   }
 
@@ -107,7 +110,10 @@ export async function HEAD(
     const videoId = normalizeVideoId(rawId);
     if (!videoId) return new Response(null, { status: 400 });
     const qualityParam = (req.nextUrl.searchParams.get("quality") || "High") as AudioQuality;
-    const streamInfo = await resolveAudioStream(videoId, qualityParam);
+    const hintTitle = req.nextUrl.searchParams.get("title") || undefined;
+    const hintArtist = req.nextUrl.searchParams.get("artist") || undefined;
+    const hints = hintTitle || hintArtist ? { title: hintTitle, artist: hintArtist } : undefined;
+    const streamInfo = await resolveAudioStream(videoId, qualityParam, true, hints);
     const headers = new Headers();
     headers.set("Content-Type", streamInfo.mimeType);
     headers.set("Accept-Ranges", "bytes");

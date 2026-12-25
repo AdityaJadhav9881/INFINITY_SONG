@@ -38,20 +38,23 @@ export default function NavigationShell({
   return (
     <>
       {/* Desktop Left Glass Rail */}
-      <aside className="mf-glass fixed top-4 bottom-4 left-4 z-30 hidden w-60 flex-col justify-between rounded-3xl p-4 md:flex">
+      <aside className="mf-glass-mid fixed top-4 bottom-4 left-4 z-30 hidden w-60 flex-col justify-between rounded-3xl p-4 md:flex">
         <div>
-          <div className="mb-6 flex items-center gap-3 px-2">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src="/icons/icon-192.png" alt="Infinity Stream" className="h-9 w-9 rounded-xl shadow" />
+          <div className="mb-6 flex items-center gap-3 px-2 pt-1">
+            <div className="relative shrink-0">
+              <div className="absolute -inset-1 rounded-2xl bg-gradient-to-br from-[var(--mf-accent)]/40 to-[var(--mf-tertiary)]/30 blur-md" />
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src="/icons/icon-192.png" alt="Infinity Stream" className="relative h-9 w-9 rounded-xl border border-white/20 shadow" />
+            </div>
             <div className="min-w-0">
               <p className="truncate text-sm font-extrabold tracking-tight">Infinity Stream</p>
-              <p className="truncate text-[10px] font-medium tracking-wider text-[var(--mf-accent)] uppercase">
+              <p className="truncate text-[10px] font-bold tracking-wider text-[var(--mf-tertiary)] uppercase">
                 Music that feels
               </p>
             </div>
           </div>
 
-          <nav className="space-y-1">
+          <nav className="space-y-1.5">
             {[...PRIMARY_TABS, ...EXTRA_TABS].map((tab) => {
               const Icon = tab.icon;
               const selected = activeTab === tab.id;
@@ -62,8 +65,8 @@ export default function NavigationShell({
                   onClick={() => onSelectTab(tab.id)}
                   className={`flex w-full items-center gap-3 rounded-2xl px-3.5 py-2.5 text-left text-xs font-bold transition ${
                     selected
-                      ? "bg-[var(--mf-accent)]/18 text-[var(--mf-text)] ring-1 ring-[var(--mf-accent)]/40"
-                      : "text-[var(--mf-text-secondary)] hover:bg-white/5 hover:text-[var(--mf-text)]"
+                      ? "bg-gradient-to-r from-[var(--mf-accent)]/28 via-[var(--mf-accent)]/16 to-[var(--mf-tertiary)]/10 text-[var(--mf-text)] ring-1 ring-[var(--mf-accent)]/45 shadow-lg shadow-indigo-500/15"
+                      : "text-[var(--mf-text-secondary)] hover:bg-white/8 hover:text-[var(--mf-text)]"
                   }`}
                 >
                   <Icon
@@ -76,26 +79,27 @@ export default function NavigationShell({
           </nav>
         </div>
 
-        <div className="space-y-2 pb-2">
+        <div className="space-y-2.5 pb-1">
           {canInstallPwa && (
             <button
               type="button"
               onClick={() => void installPwa()}
-              className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[var(--mf-accent)] px-3 py-2.5 text-xs font-extrabold text-white shadow-lg shadow-indigo-500/25 transition hover:brightness-110"
+              className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[var(--mf-accent)] to-indigo-500 px-3 py-2.5 text-xs font-extrabold text-white shadow-lg shadow-indigo-500/30 transition hover:brightness-110"
             >
               <Smartphone className="h-4 w-4" />
               Install App
             </button>
           )}
-          <div className="rounded-2xl border border-[var(--mf-border)] bg-white/5 px-3 py-2 text-[10px] text-[var(--mf-text-secondary)]">
-            Ad-free InnerTube + Self-Heal Audio Engine
+          <div className="mf-glass flex items-center gap-2 rounded-2xl px-3 py-2 text-[10px] font-medium text-[var(--mf-text-secondary)]">
+            <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400 shadow-[0_0_8px_#34d399]" />
+            <span className="truncate">Obsidian Engine · Auto Anti-Bot</span>
           </div>
         </div>
       </aside>
 
       {/* Mobile Floating Glass Bottom Navigation */}
       <nav
-        className={`mf-glass-mid fixed inset-x-3 bottom-3 z-30 rounded-3xl px-2 py-1.5 shadow-2xl md:hidden ${
+        className={`mf-glass-high fixed inset-x-3 bottom-3 z-30 rounded-3xl px-2 py-1.5 shadow-2xl md:hidden ${
           currentTrack ? "" : ""
         }`}
       >

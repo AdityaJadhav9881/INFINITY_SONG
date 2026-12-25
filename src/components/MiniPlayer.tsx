@@ -30,11 +30,11 @@ export default function MiniPlayer({ onExpand }: { onExpand: () => void }) {
   return (
     <div
       onClick={onExpand}
-      className="mf-glass-mid fixed inset-x-3 bottom-[76px] z-30 cursor-pointer overflow-hidden rounded-2xl shadow-2xl transition active:scale-[0.99] md:inset-x-auto md:right-6 md:bottom-5 md:left-[272px]"
+      className="mf-glass-high fixed inset-x-3 bottom-[76px] z-30 cursor-pointer overflow-hidden rounded-2xl transition active:scale-[0.99] md:inset-x-auto md:right-6 md:bottom-5 md:left-[268px]"
       style={{
         boxShadow: isPlaying
-          ? "0 14px 40px rgba(0,0,0,0.55), 0 0 24px rgba(124,108,255,0.22)"
-          : "0 12px 32px rgba(0,0,0,0.45)",
+          ? "inset 0 1px 0 rgba(255,255,255,0.22), 0 18px 46px rgba(0,0,0,0.65), 0 0 28px rgba(124,108,255,0.26)"
+          : "inset 0 1px 0 rgba(255,255,255,0.16), 0 14px 36px rgba(0,0,0,0.55)",
       }}
     >
       {/* Top hairline progress / loading bar */}

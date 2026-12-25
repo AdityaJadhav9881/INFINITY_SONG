@@ -327,7 +327,7 @@ export default function HomeScreen({
             key={card.title}
             type="button"
             onClick={card.onClick}
-            className="mf-glass flex items-center gap-3 rounded-2xl p-3.5 text-left transition hover:bg-white/10 active:scale-[0.98]"
+            className="mf-glass mf-glass-hover flex items-center gap-3 rounded-2xl p-3.5 text-left active:scale-[0.98]"
           >
             <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${card.accent}`}>
               <card.icon className="h-5 w-5" />
@@ -413,21 +413,33 @@ export default function HomeScreen({
 
       {/* Mixes For You */}
       <section className="space-y-3">
-        <h2 className="text-lg font-extrabold tracking-tight">Mixes For You</h2>
-        <div className="flex gap-3 overflow-x-auto pb-2">
+        <div className="flex items-center justify-between">
+          <h2 className="text-lg font-extrabold tracking-tight">Mixes For You</h2>
+          <span className="text-[11px] font-semibold text-[var(--mf-text-tertiary)]">
+            Instant Radio
+          </span>
+        </div>
+        <div className="flex gap-3 overflow-x-auto pb-2 md:grid md:grid-cols-5 md:overflow-visible md:pb-0">
           {MIX_CARDS.map((mix) => (
             <button
               key={mix.id}
               type="button"
               onClick={() => void handleMixClick(mix)}
-              className={`relative flex h-44 w-36 shrink-0 flex-col justify-between overflow-hidden rounded-3xl bg-gradient-to-br ${mix.gradient} p-4 text-left text-white shadow-xl transition hover:scale-[1.02] active:scale-[0.98]`}
+              className={`group relative flex h-44 w-40 shrink-0 flex-col justify-between overflow-hidden rounded-3xl border border-white/20 bg-gradient-to-br ${mix.gradient} p-4 text-left text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_16px_32px_-12px_rgba(0,0,0,0.65)] transition duration-200 hover:-translate-y-1 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.45),0_20px_40px_-10px_rgba(124,108,255,0.45)] active:scale-[0.98] md:w-auto`}
             >
-              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-black/25 backdrop-blur-xs">
-                <Music2 className="h-4 w-4" />
+              <div className="pointer-events-none absolute -top-10 -right-10 h-28 w-28 rounded-full bg-white/18 blur-xl transition group-hover:scale-125" />
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-black/45 via-black/15 to-transparent" />
+              <div className="relative flex items-center justify-between">
+                <div className="flex h-9 w-9 items-center justify-center rounded-2xl border border-white/25 bg-white/15 backdrop-blur-md">
+                  <Music2 className="h-4 w-4" />
+                </div>
+                <div className="flex h-8 w-8 items-center justify-center rounded-full bg-white/20 opacity-0 backdrop-blur-md transition group-hover:opacity-100">
+                  <Play className="h-3.5 w-3.5 translate-x-[1px] fill-current" />
+                </div>
               </div>
-              <div>
-                <p className="text-sm font-extrabold tracking-tight">{mix.title}</p>
-                <p className="text-[11px] text-white/75">{mix.subtitle}</p>
+              <div className="relative">
+                <p className="text-sm font-extrabold tracking-tight drop-shadow-xs">{mix.title}</p>
+                <p className="mt-0.5 text-[11px] font-medium text-white/80">{mix.subtitle}</p>
               </div>
             </button>
           ))}
@@ -541,30 +553,37 @@ export default function HomeScreen({
             </button>
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-2 lg:grid-cols-2">
+          <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
             {trending.slice(0, 10).map((item, idx) => {
               const active = currentTrack?.songId === item.videoId;
               return (
                 <div
                   key={item.videoId}
                   onClick={() => void playTrack(item)}
-                  className={`mf-glass flex cursor-pointer items-center gap-3 rounded-2xl p-2.5 transition hover:bg-white/10 ${
-                    active ? "ring-1 ring-[var(--mf-accent)]/50" : ""
+                  className={`group mf-glass mf-glass-hover flex cursor-pointer items-center gap-3 rounded-2xl p-2.5 ${
+                    active ? "ring-1 ring-[var(--mf-accent)]/60" : ""
                   }`}
                 >
                   <span
-                    className={`w-6 text-center text-sm font-extrabold ${
-                      idx < 3 ? "text-[var(--mf-accent)]" : "text-[var(--mf-text-tertiary)]"
+                    className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-xl text-xs font-extrabold ${
+                      idx < 3
+                        ? "bg-[var(--mf-accent)]/20 text-[var(--mf-accent)] ring-1 ring-[var(--mf-accent)]/35"
+                        : "bg-white/5 text-[var(--mf-text-tertiary)]"
                     }`}
                   >
                     {idx + 1}
                   </span>
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={item.thumbnailUrl || "/icons/icon-192.png"}
-                    alt={item.title}
-                    className="h-11 w-11 shrink-0 rounded-xl object-cover"
-                  />
+                  <div className="relative h-11 w-11 shrink-0 overflow-hidden rounded-xl border border-white/10">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={item.thumbnailUrl || "/icons/icon-192.png"}
+                      alt={item.title}
+                      className="h-full w-full object-cover transition duration-200 group-hover:scale-105"
+                    />
+                    <div className="absolute inset-0 flex items-center justify-center bg-black/35 opacity-0 transition group-hover:opacity-100">
+                      <Play className="h-4 w-4 translate-x-[1px] fill-current text-white" />
+                    </div>
+                  </div>
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-xs font-bold">{item.title}</p>
                     <p className="truncate text-[11px] text-[var(--mf-text-secondary)]">{item.artist}</p>

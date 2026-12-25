@@ -410,16 +410,187 @@ async function resolveViaYtDlp(videoId: string): Promise<CachedStream | null> {
   }
 }
 
+function cleanMusicQueryPart(raw: string): string {
+  return raw
+    .replace(/\([^)]*(official|video|audio|lyric|full\s*song|hd|4k|from\s*")[^)]*\)/gi, " ")
+    .replace(/\[[^\]]*\]/g, " ")
+    .replace(/\|.*$/g, " ")
+    .replace(/\b(feat\.?|ft\.?|official|video|audio|lyrics|full song|mv)\b/gi, " ")
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+async function fetchOEmbedMeta(videoId: string): Promise<{ title: string; artist: string } | null> {
+  try {
+    const res = await fetch(
+      `https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`)}&format=json`,
+      { headers: { "User-Agent": WEB_UA }, signal: AbortSignal.timeout(4_500) },
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as { title?: string; author_name?: string };
+    return {
+      title: (data.title || "").trim(),
+      artist: (data.author_name || "").replace(/\s*-\s*Topic$/i, "").trim(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function decodeBasicEntities(s: string): string {
+  return s
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"')
+    .replace(/&#039;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">");
+}
+
+/**
+ * Tier 2 Cloud/Vercel-Resilient 320kbps AAC CDN Resolver:
+ * Uses track metadata (or YouTube oEmbed) to match & resolve direct `audio/mp4` streams
+ * from `aac.saavncdn.com`, bypassing AWS/Vercel datacenter IP bot blocks on YouTube.
+ */
+async function resolveViaDirectAacCdn(
+  videoId: string,
+  quality: AudioQuality,
+  hints?: { title?: string; artist?: string },
+): Promise<CachedStream | null> {
+  let rawTitle = (hints?.title || "").trim();
+  let rawArtist = (hints?.artist || "").trim();
+
+  if (!rawTitle) {
+    const oem = await fetchOEmbedMeta(videoId);
+    if (!oem?.title) return null;
+    rawTitle = oem.title;
+    if (!rawArtist) rawArtist = oem.artist;
+  }
+
+  const cleanTitle = cleanMusicQueryPart(rawTitle);
+  const cleanArtist = cleanMusicQueryPart(rawArtist);
+  if (!cleanTitle) return null;
+
+  const queries = [
+    cleanArtist ? `${cleanTitle} ${cleanArtist.split(" ").slice(0, 2).join(" ")}` : cleanTitle,
+    cleanTitle,
+  ];
+
+  const titleWords = cleanTitle
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((w) => w.length >= 2);
+  const artistWords = cleanArtist
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((w) => w.length >= 2);
+
+  let bestEnc: string | null = null;
+  for (const q of queries) {
+    try {
+      const searchUrl = `https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=web6dot0&n=6&q=${encodeURIComponent(q)}`;
+      const res = await fetch(searchUrl, {
+        headers: { "User-Agent": WEB_UA },
+        signal: AbortSignal.timeout(5_500),
+      });
+      if (!res.ok) continue;
+      const json = (await res.json()) as {
+        results?: Array<{
+          title?: string;
+          subtitle?: string;
+          more_info?: {
+            encrypted_media_url?: string;
+            artistMap?: { primary_artists?: Array<{ name?: string }> };
+          };
+        }>;
+      };
+      const candidates = json.results ?? [];
+      let bestScore = -1;
+      for (const item of candidates) {
+        const enc = item.more_info?.encrypted_media_url;
+        if (!enc) continue;
+        const candTitle = cleanMusicQueryPart(decodeBasicEntities(item.title || "")).toLowerCase();
+        const candSub = decodeBasicEntities(item.subtitle || "").toLowerCase();
+        const candArtists = (item.more_info?.artistMap?.primary_artists ?? [])
+          .map((a) => (a.name || "").toLowerCase())
+          .join(" ");
+        const titleHits = titleWords.filter((w) => candTitle.includes(w)).length;
+        if (titleWords.length > 0 && titleHits === 0) continue;
+        const exactBoost =
+          candTitle === cleanTitle.toLowerCase()
+            ? 8
+            : candTitle.includes(cleanTitle.toLowerCase()) || cleanTitle.toLowerCase().includes(candTitle)
+              ? 4
+              : 0;
+        const artistHits = artistWords.filter(
+          (w) => candSub.includes(w) || candArtists.includes(w),
+        ).length;
+        const remixPenalty =
+          (/remix|lofi|slowed|reverb|cover|karaoke|instrumental/i.test(candTitle) &&
+            !/remix|lofi|slowed|reverb|cover|karaoke|instrumental/i.test(rawTitle))
+            ? -3
+            : 0;
+        const score = titleHits * 3 + exactBoost + artistHits * 2 + remixPenalty;
+        if (score > bestScore) {
+          bestScore = score;
+          bestEnc = enc;
+        }
+      }
+      if (bestEnc && bestScore >= 3) break;
+    } catch {
+      // Try next query variant
+    }
+  }
+
+  if (!bestEnc) return null;
+
+  const bitrate = quality === "Low" ? "96" : quality === "Medium" ? "160" : "320";
+  const authRes = await fetch(
+    `https://www.jiosaavn.com/api.php?__call=song.generateAuthToken&url=${encodeURIComponent(bestEnc)}&bitrate=${bitrate}&api_version=4&_format=json&ctx=web6dot0&_marker=0`,
+    { headers: { "User-Agent": WEB_UA }, signal: AbortSignal.timeout(5_500) },
+  );
+  if (!authRes.ok) return null;
+  const authJson = (await authRes.json()) as { auth_url?: string };
+  if (!authJson.auth_url) return null;
+
+  const parsedAuth = new URL(authJson.auth_url);
+  const directAacUrl = `https://aac.saavncdn.com${parsedAuth.pathname}`;
+  const probe = await fetch(directAacUrl, {
+    headers: { Range: "bytes=0-511", "User-Agent": WEB_UA },
+    signal: AbortSignal.timeout(5_500),
+  });
+  const ct = (probe.headers.get("content-type") || "").toLowerCase();
+  if ((probe.status !== 200 && probe.status !== 206) || ct.includes("text/html")) {
+    return null;
+  }
+  const cr = probe.headers.get("content-range") || "";
+  const clMatch = /\/(\d+)$/.exec(cr);
+  const totalLen = clMatch ? Number.parseInt(clMatch[1], 10) : -1;
+  if (probe.body) await probe.body.cancel().catch(() => {});
+
+  return {
+    url: directAacUrl,
+    mimeType: "audio/mp4",
+    itag: 140,
+    contentLength: Number.isFinite(totalLen) ? totalLen : -1,
+    expiresAtMs: Date.now() + 4 * 3600_000,
+    clientUsed: "DIRECT_AAC_CDN",
+    userAgent: WEB_UA,
+  };
+}
+
 /**
  * Multi-client anti-bot stream resolver:
  * 1) `VISIONOS` direct full-track AAC/M4A stream (pure Node, passes 1MB+ range & full GET)
- * 2) `youtubei.js` multi-client (`TV` / `IOS` / `YTMUSIC_ANDROID` / `WEB_EMBEDDED` / `YTMUSIC` / `WEB`)
- * 3) Auto self-heal session rotation + local `yt-dlp --js-runtimes node` fallback if blocked
+ * 2) Direct 320kbps AAC CDN matcher (Vercel/AWS-IP resilient!)
+ * 3) `youtubei.js` multi-client (`TV` / `IOS` / `YTMUSIC_ANDROID` / `WEB_EMBEDDED` / `YTMUSIC` / `WEB`)
+ * 4) Auto self-heal session rotation + local `yt-dlp --js-runtimes node` fallback if blocked
  */
 export async function resolveAudioStream(
   rawVideoId: string,
   quality: AudioQuality = "High",
   allowSelfHeal = true,
+  hints?: { title?: string; artist?: string },
 ): Promise<CachedStream> {
   const videoId = normalizeVideoId(rawVideoId);
   if (!videoId) throw new Error("Invalid videoId");
@@ -430,12 +601,9 @@ export async function resolveAudioStream(
     return cached;
   }
 
-  // Tier 1: VISIONOS pure-Node direct stream (unthrottled, full byte-range + 200 OK)
+  // Tier 1: VISIONOS pure-Node direct stream (~450ms on unblocked residential/VPS IPs)
   try {
-    let vision = await resolveViaVisionOS(videoId, quality, false);
-    if (!vision && allowSelfHeal) {
-      vision = await resolveViaVisionOS(videoId, quality, true);
-    }
+    const vision = await resolveViaVisionOS(videoId, quality, false);
     if (vision) {
       state.activeClient = vision.clientUsed;
       state.clientVersion = "1.02";
@@ -444,10 +612,23 @@ export async function resolveAudioStream(
       return vision;
     }
   } catch {
-    // Fall through to Tier 2/3
+    // Fall through to Tier 2
   }
 
-  // Tier 2: InnerTube multi-client rotation
+  // Tier 2: Direct 320kbps AAC CDN (fast, unblocked on Vercel AWS datacenter IPs)
+  try {
+    const aacStream = await resolveViaDirectAacCdn(videoId, quality, hints);
+    if (aacStream) {
+      state.activeClient = aacStream.clientUsed;
+      state.resolvedCount += 1;
+      state.streamCache.set(cacheKey, aacStream);
+      return aacStream;
+    }
+  } catch {
+    // Fall through to Tier 3
+  }
+
+  // Tier 3: InnerTube multi-client rotation
   const yt = await getInnertube(false);
   const clientsToTry = ["TV", "IOS", "YTMUSIC_ANDROID", "WEB_EMBEDDED", "YTMUSIC", "WEB"] as const;
   let lastError = "No playable audio formats returned";
@@ -531,7 +712,7 @@ export async function resolveAudioStream(
     }
   }
 
-  // Tier 3: Local self-healed yt-dlp fallback
+  // Tier 4: Local self-healed yt-dlp fallback
   const ytDlpEntry = await resolveViaYtDlp(videoId);
   if (ytDlpEntry) {
     state.activeClient = ytDlpEntry.clientUsed;
@@ -545,7 +726,7 @@ export async function resolveAudioStream(
     if (cooldownElapsed) {
       state.botHealTriggeredCount += 1;
       await runSelfHealFromYtRepo("Auto anti-bot self-heal").catch(() => {});
-      return resolveAudioStream(videoId, quality, false);
+      return resolveAudioStream(videoId, quality, false, hints);
     }
   }
 

@@ -45,6 +45,9 @@ export default function InfinityStreamPage() {
       setLibraryFilterPreset(presetFilter ?? "ALL");
     }
     setActiveTab(tab);
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
   };
 
   return (
@@ -60,7 +63,8 @@ export default function InfinityStreamPage() {
         onSelectTab={(tab) => navigateTo(tab)}
       />
 
-      <main className="relative z-10 mx-auto max-w-6xl px-4 pt-3 md:pl-[276px] md:pr-6">
+      <div className="relative z-10 md:pl-[268px]">
+        <main className="mx-auto max-w-7xl px-4 pt-4 sm:px-6 md:pt-5">
         {activeTab === "home" && (
           <HomeScreen
             onNavigate={navigateTo}
@@ -99,7 +103,8 @@ export default function InfinityStreamPage() {
         {activeTab === "timemachine" && <TimeMachineScreen />}
         {activeTab === "galaxy" && <MusicGalaxyScreen />}
         {activeTab === "settings" && <SettingsScreen />}
-      </main>
+        </main>
+      </div>
 
       <MiniPlayer onExpand={() => setPlayerExpanded(true)} />
 
