@@ -131,12 +131,12 @@ export default function NavigationShell({
       {/* Subtle bottom fade curtain so scrolled cards never peek under mobile nav */}
       <div
         aria-hidden="true"
-        className="pointer-events-none fixed inset-x-0 bottom-0 z-20 h-28 bg-gradient-to-t from-[var(--mf-bg)] via-[var(--mf-bg)]/90 to-transparent md:hidden"
+        className="pointer-events-none fixed inset-x-0 bottom-0 z-20 h-32 bg-gradient-to-t from-[var(--mf-bg)] via-[var(--mf-bg)]/95 to-transparent md:hidden"
       />
 
       {/* Mobile Floating Glass Bottom Navigation */}
       <nav
-        className="mf-glass-high fixed inset-x-3 bottom-[calc(0.55rem_+_var(--mf-safe-bottom))] z-30 rounded-3xl px-2 py-1.5 md:hidden"
+        className="mf-glass-high fixed inset-x-3 bottom-[calc(0.6rem_+_var(--mf-safe-bottom))] z-30 rounded-3xl px-2 py-1.5 md:hidden"
       >
         <div
           className="grid items-center gap-1"

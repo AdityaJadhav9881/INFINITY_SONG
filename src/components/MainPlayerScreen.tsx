@@ -213,12 +213,12 @@ export default function MainPlayerScreen({
         backgroundImage: `radial-gradient(90vw 55vh at 50% 10%, ${artTheme.primaryAccent}44, transparent 70%), radial-gradient(75vw 50vh at 80% 90%, ${artTheme.secondaryAccent}24, transparent 70%)`,
       }}
     >
-      {/* Top Bar — symmetric 44px left/right slots keep the natural-width pill strip dead center */}
-      <div className="mx-auto grid w-full max-w-4xl grid-cols-[44px_1fr_44px] items-center gap-1.5 px-3.5 pt-4 pb-2 sm:px-4 sm:gap-2">
+      {/* Top Bar — identical 40px left/right circles keep tabs perfectly centered */}
+      <div className="mx-auto grid w-full max-w-4xl grid-cols-[40px_1fr_40px] items-center gap-2 px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-2">
         <button
           type="button"
           onClick={onClose}
-          className="flex h-10 w-10 items-center justify-center justify-self-start rounded-full bg-white/10 transition hover:bg-white/20"
+          className="flex h-10 w-10 items-center justify-center rounded-full bg-white/10 transition hover:bg-white/20"
           aria-label="Minimize player"
         >
           <ChevronDown className="h-5 w-5" />
@@ -250,28 +250,29 @@ export default function MainPlayerScreen({
           type="button"
           onClick={onOpenSleepTimer}
           aria-label="Sleep timer"
-          className={`flex h-10 min-w-10 items-center justify-center justify-self-end gap-1 rounded-full px-2.5 text-xs font-bold transition ${
+          className={`relative flex h-10 w-10 items-center justify-center rounded-full transition ${
             sleepRemainingSec !== null ? "bg-white/20 text-white" : "bg-white/10 text-white/80 hover:bg-white/20"
           }`}
         >
           <Timer className="h-4 w-4 shrink-0" />
           {sleepRemainingSec !== null && (
-            <span className="text-[10px]">{Math.ceil(sleepRemainingSec / 60)}m</span>
+            <span className="absolute -top-1 -right-1 rounded-full bg-[var(--mf-accent)] px-1.5 py-0.5 text-[9px] leading-none font-extrabold text-white shadow">
+              {Math.ceil(sleepRemainingSec / 60)}m
+            </span>
           )}
         </button>
       </div>
 
       {/* Main Content Body */}
-      <div className="mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col justify-between px-5 pb-6">
+      <div
+        className="mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col justify-between px-5"
+        style={{ paddingBottom: "calc(1.25rem + var(--mf-safe-bottom))" }}
+      >
         {visibleTab === "player" && (
-          // Outer box scrolls; the inner box is `min-h-full` so `justify-evenly`
-          // still centres a short stack, while a tall one grows normally instead
-          // of pushing its top out of reach (a plain `justify-evenly` + overflow
-          // container makes the artwork unscrollable-to).
           <div className="min-h-0 flex-1 overflow-y-auto">
           <div className="flex min-h-full flex-col items-center justify-evenly gap-3 py-2">
             {/* Artwork + Breathing Halo */}
-            <div className="relative flex w-full max-w-[min(300px,44vh)] items-center justify-center sm:max-w-[min(340px,44vh)]">
+            <div className="relative flex w-full max-w-[min(280px,38vh)] items-center justify-center sm:max-w-[min(340px,42vh)]">
               <div
                 className="absolute -inset-6 rounded-[40px] blur-3xl transition-opacity duration-500"
                 style={{
@@ -415,26 +416,46 @@ export default function MainPlayerScreen({
                   style={{ left: `${progressPct}%` }}
                 />
               </div>
-              <div className="flex justify-between text-[11px] font-medium text-white/65">
-                <span>
+              <div className="flex items-center justify-between text-[11px] font-medium text-white/65">
+                <span className="w-12 tabular-nums">
                   {formatMs(
                     draggingPct !== null && durationMs > 0
                       ? (draggingPct / 100) * durationMs
                       : positionMs,
                   )}
                 </span>
-                <span>{formatMs(durationMs)}</span>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => seekBy(-10_000)}
+                    aria-label="Rewind 10 seconds"
+                    className="inline-flex items-center gap-1 rounded-full bg-white/8 px-2.5 py-1 text-[10px] font-bold text-white/75 transition hover:bg-white/15 hover:text-white"
+                    title="Rewind 10s"
+                  >
+                    <RotateCcw className="h-3 w-3" /> 10s
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => seekBy(10_000)}
+                    aria-label="Forward 10 seconds"
+                    className="inline-flex items-center gap-1 rounded-full bg-white/8 px-2.5 py-1 text-[10px] font-bold text-white/75 transition hover:bg-white/15 hover:text-white"
+                    title="Forward 10s"
+                  >
+                    10s <RotateCw className="h-3 w-3" />
+                  </button>
+                </div>
+                <span className="w-12 text-right tabular-nums">{formatMs(durationMs)}</span>
               </div>
             </div>
 
-            {/* Transport Controls */}
-            <div className="flex w-full max-w-md items-center justify-between">
+            {/* Clean 5-Button Transport Controls */}
+            <div className="flex w-full max-w-sm items-center justify-between gap-2 px-1">
               <button
                 type="button"
                 onClick={toggleShuffle}
                 aria-label={shuffle ? "Disable shuffle" : "Enable shuffle"}
                 className={`flex h-10 w-10 items-center justify-center rounded-full transition ${
-                  shuffle ? "bg-white/20 text-[var(--mf-tertiary)]" : "text-white/60 hover:text-white"
+                  shuffle ? "bg-white/20 text-[var(--mf-tertiary)]" : "text-white/65 hover:text-white"
                 }`}
               >
                 <Shuffle className="h-4 w-4" />
@@ -442,19 +463,9 @@ export default function MainPlayerScreen({
 
               <button
                 type="button"
-                onClick={() => seekBy(-10_000)}
-                aria-label="Rewind 10 seconds"
-                className="flex h-10 w-10 items-center justify-center rounded-full text-white/75 hover:bg-white/10"
-                title="Rewind 10s"
-              >
-                <RotateCcw className="h-4 w-4" />
-              </button>
-
-              <button
-                type="button"
                 onClick={() => void skipPrevious()}
                 aria-label="Previous track"
-                className="flex h-12 w-12 items-center justify-center rounded-full text-white hover:bg-white/10"
+                className="flex h-12 w-12 items-center justify-center rounded-full text-white transition hover:bg-white/10 active:scale-95"
               >
                 <SkipBack className="h-6 w-6 fill-current" />
               </button>
@@ -477,19 +488,9 @@ export default function MainPlayerScreen({
                 type="button"
                 onClick={() => void skipNext()}
                 aria-label="Next track"
-                className="flex h-12 w-12 items-center justify-center rounded-full text-white hover:bg-white/10"
+                className="flex h-12 w-12 items-center justify-center rounded-full text-white transition hover:bg-white/10 active:scale-95"
               >
                 <SkipForward className="h-6 w-6 fill-current" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => seekBy(10_000)}
-                aria-label="Forward 10 seconds"
-                className="flex h-10 w-10 items-center justify-center rounded-full text-white/75 hover:bg-white/10"
-                title="Forward 10s"
-              >
-                <RotateCw className="h-4 w-4" />
               </button>
 
               <button
@@ -500,7 +501,7 @@ export default function MainPlayerScreen({
                 className={`relative flex h-10 w-10 items-center justify-center rounded-full transition ${
                   repeatMode !== "OFF"
                     ? "bg-white/20 text-[var(--mf-tertiary)] ring-1 ring-[var(--mf-tertiary)]/50"
-                    : "text-white/60 hover:text-white"
+                    : "text-white/65 hover:text-white"
                 }`}
               >
                 {repeatMode === "ONE" ? <Repeat1 className="h-4 w-4" /> : <Repeat className="h-4 w-4" />}
