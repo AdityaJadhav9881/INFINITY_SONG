@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useMusic } from "@/context/MusicContext";
 import LoginScreen from "@/components/LoginScreen";
 import MainPlayerScreen from "@/components/MainPlayerScreen";
@@ -68,13 +68,120 @@ export default function InfinityStreamPage() {
   const [contextTrack, setContextTrack] = useState<Track | SearchResultItem | null>(null);
   const [playlistModalTrack, setPlaylistModalTrack] = useState<Track | SearchResultItem | null>(null);
   const [sleepTimerOpen, setSleepTimerOpen] = useState(false);
+  const [searchSubViewOpen, setSearchSubViewOpen] = useState(false);
+  const [closeSubViewNonce, setCloseSubViewNonce] = useState(0);
+
+  const historyDepthRef = useRef(0);
+  const tabHistoryRef = useRef<NavTab[]>([]);
+  const navStateRef = useRef({
+    activeTab: "home" as NavTab,
+    selectedPlaylistId: null as string | null,
+    searchSubViewOpen: false,
+    playerExpanded: false,
+    contextOpen: false,
+    playlistOpen: false,
+    sleepOpen: false,
+  });
+
+  useEffect(() => {
+    navStateRef.current = {
+      activeTab,
+      selectedPlaylistId,
+      searchSubViewOpen,
+      playerExpanded,
+      contextOpen: Boolean(contextTrack),
+      playlistOpen: Boolean(playlistModalTrack),
+      sleepOpen: sleepTimerOpen,
+    };
+  }, [
+    activeTab,
+    contextTrack,
+    playerExpanded,
+    playlistModalTrack,
+    searchSubViewOpen,
+    selectedPlaylistId,
+    sleepTimerOpen,
+  ]);
+
+  const pushHistoryStep = useCallback((kind: string) => {
+    if (typeof window === "undefined") return;
+    historyDepthRef.current += 1;
+    window.history.pushState({ mfNav: true, kind, depth: historyDepthRef.current }, "");
+  }, []);
+
+  const performBackStep = useCallback(() => {
+    const s = navStateRef.current;
+    if (s.sleepOpen) {
+      setSleepTimerOpen(false);
+      return;
+    }
+    if (s.playlistOpen) {
+      setPlaylistModalTrack(null);
+      return;
+    }
+    if (s.contextOpen) {
+      setContextTrack(null);
+      return;
+    }
+    if (s.playerExpanded) {
+      setPlayerExpanded(false);
+      return;
+    }
+    if (s.activeTab === "search" && s.searchSubViewOpen) {
+      setCloseSubViewNonce((n) => n + 1);
+      setSearchSubViewOpen(false);
+      return;
+    }
+    if (s.activeTab === "library" && s.selectedPlaylistId) {
+      setSelectedPlaylistId(null);
+      return;
+    }
+    if (tabHistoryRef.current.length > 0) {
+      const prevTab = tabHistoryRef.current.pop()!;
+      setActiveTab(prevTab);
+      if (typeof window !== "undefined") {
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
+      return;
+    }
+    if (s.activeTab !== "home") {
+      setActiveTab("home");
+      if (typeof window !== "undefined") {
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onPopState = () => {
+      if (historyDepthRef.current > 0) {
+        historyDepthRef.current -= 1;
+      }
+      performBackStep();
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [performBackStep]);
+
+  const triggerBack = useCallback(() => {
+    if (typeof window !== "undefined" && historyDepthRef.current > 0) {
+      window.history.back();
+      return;
+    }
+    performBackStep();
+  }, [performBackStep]);
 
   const navigateTo = (tab: NavTab, presetFilter?: "FAVORITES" | "DOWNLOADS") => {
     if (tab === "library") {
       setSelectedPlaylistId(null);
       setLibraryFilterPreset(presetFilter ?? "ALL");
     }
-    setActiveTab(tab);
+    if (tab !== activeTab) {
+      tabHistoryRef.current = [...tabHistoryRef.current, activeTab].slice(-20);
+      pushHistoryStep(`tab:${tab}`);
+      setActiveTab(tab);
+    }
     if (typeof window !== "undefined") {
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
@@ -142,11 +249,18 @@ export default function InfinityStreamPage() {
           <HomeScreen
             onNavigate={navigateTo}
             onOpenPlaylist={(pid) => {
+              tabHistoryRef.current = [...tabHistoryRef.current, activeTab].slice(-20);
+              pushHistoryStep("playlist");
               setSelectedPlaylistId(pid);
               setActiveTab("library");
             }}
-            onOpenContextMenu={(item) => setContextTrack(item)}
+            onOpenContextMenu={(item) => {
+              pushHistoryStep("modal:context");
+              setContextTrack(item);
+            }}
             onLaunchSearchQuery={(q) => {
+              tabHistoryRef.current = [...tabHistoryRef.current, activeTab].slice(-20);
+              pushHistoryStep("tab:search");
               setSearchQueryTrigger(q);
               setActiveTab("search");
             }}
@@ -158,7 +272,18 @@ export default function InfinityStreamPage() {
             initialQuery={searchQueryTrigger}
             externalBrowse={externalBrowse}
             onClearExternalBrowse={() => setExternalBrowse(null)}
-            onOpenContextMenu={(item) => setContextTrack(item)}
+            onOpenContextMenu={(item) => {
+              pushHistoryStep("modal:context");
+              setContextTrack(item);
+            }}
+            onBack={triggerBack}
+            onSubViewChange={(open) => {
+              if (open && !navStateRef.current.searchSubViewOpen) {
+                pushHistoryStep("searchSub");
+              }
+              setSearchSubViewOpen(open);
+            }}
+            closeSubViewNonce={closeSubViewNonce}
           />
         )}
 
@@ -166,35 +291,63 @@ export default function InfinityStreamPage() {
           <LibraryScreen
             initialFilter={libraryFilterPreset}
             selectedPlaylistId={selectedPlaylistId}
-            onSelectPlaylistId={setSelectedPlaylistId}
+            onSelectPlaylistId={(pid) => {
+              if (pid && !navStateRef.current.selectedPlaylistId) {
+                pushHistoryStep("playlistDetail");
+              }
+              setSelectedPlaylistId(pid);
+            }}
             onNavigate={(tab) => navigateTo(tab)}
-            onOpenContextMenu={(item) => setContextTrack(item)}
+            onOpenContextMenu={(item) => {
+              pushHistoryStep("modal:context");
+              setContextTrack(item);
+            }}
+            onBack={triggerBack}
           />
         )}
 
-        {visibleTab === "downloads" && <DownloadsScreen />}
-        {visibleTab === "timemachine" && <TimeMachineScreen />}
-        {visibleTab === "galaxy" && <MusicGalaxyScreen />}
-        {visibleTab === "settings" && <SettingsScreen />}
+        {visibleTab === "downloads" && <DownloadsScreen onBack={triggerBack} />}
+        {visibleTab === "timemachine" && <TimeMachineScreen onBack={triggerBack} />}
+        {visibleTab === "galaxy" && <MusicGalaxyScreen onBack={triggerBack} />}
+        {visibleTab === "settings" && <SettingsScreen onBack={triggerBack} />}
         </main>
       </div>
 
-      <MiniPlayer onExpand={() => setPlayerExpanded(true)} />
+      <MiniPlayer
+        onExpand={() => {
+          pushHistoryStep("player");
+          setPlayerExpanded(true);
+        }}
+      />
 
       <MainPlayerScreen
         open={playerExpanded}
-        onClose={() => setPlayerExpanded(false)}
-        onOpenPlaylistModal={() => {
-          if (currentTrack) setPlaylistModalTrack(currentTrack);
+        onClose={() => {
+          if (navStateRef.current.playerExpanded) triggerBack();
+          else setPlayerExpanded(false);
         }}
-        onOpenSleepTimer={() => setSleepTimerOpen(true)}
+        onOpenPlaylistModal={() => {
+          if (currentTrack) {
+            pushHistoryStep("modal:playlist");
+            setPlaylistModalTrack(currentTrack);
+          }
+        }}
+        onOpenSleepTimer={() => {
+          pushHistoryStep("modal:sleep");
+          setSleepTimerOpen(true);
+        }}
       />
 
       <SongContextMenu
         track={contextTrack}
         onClose={() => setContextTrack(null)}
-        onAddToPlaylist={(it) => setPlaylistModalTrack(it)}
+        onAddToPlaylist={(it) => {
+          pushHistoryStep("modal:playlist");
+          setPlaylistModalTrack(it);
+        }}
         onBrowseArtist={(browseId) => {
+          tabHistoryRef.current = [...tabHistoryRef.current, activeTab].slice(-20);
+          pushHistoryStep("artistBrowse");
           setExternalBrowse({ browseId, kind: "artist" });
           setActiveTab("search");
         }}

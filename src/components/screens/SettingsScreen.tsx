@@ -2,6 +2,7 @@
 
 import { useRef, useState } from "react";
 import {
+  ArrowLeft,
   Cloud,
   Cpu,
   Download,
@@ -18,13 +19,12 @@ import {
   Upload,
 } from "lucide-react";
 import { useMusic } from "@/context/MusicContext";
-import { EQ_PRESETS } from "@/lib/audioEffects";
 import { saveCustomFirebaseConfig } from "@/lib/firebaseSync";
-import type { AudioQuality, EqualizerPresetName, ThemeMode } from "@/lib/types";
+import type { AudioQuality, ThemeMode } from "@/lib/types";
 
 const LANGUAGES = ["English", "Hindi", "Marathi", "Punjabi", "Tamil", "Telugu", "Spanish", "Korean", "Japanese"];
 
-export default function SettingsScreen() {
+export default function SettingsScreen({ onBack }: { onBack?: () => void }) {
   const {
     preferences,
     updatePreferences,
@@ -102,12 +102,24 @@ export default function SettingsScreen() {
   };
 
   return (
-    <div className="space-y-6 pb-44">
-      <div className="pt-2">
-        <h1 className="text-2xl font-extrabold tracking-tight sm:text-3xl">Settings</h1>
-        <p className="mt-1 text-xs text-[var(--mf-text-secondary)]">
-          Audio effects, self-healing YouTube engine, cloud sync & PWA controls
-        </p>
+    <div className="space-y-6 pb-48">
+      <div className="flex items-start gap-3 pt-2">
+        {onBack && (
+          <button
+            type="button"
+            onClick={onBack}
+            aria-label="Go back"
+            className="mf-glass mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--mf-text-secondary)] transition hover:text-[var(--mf-text)]"
+          >
+            <ArrowLeft className="h-4 w-4" />
+          </button>
+        )}
+        <div>
+          <h1 className="text-2xl font-extrabold tracking-tight sm:text-3xl">Settings</h1>
+          <p className="mt-1 text-xs text-[var(--mf-text-secondary)]">
+            Audio quality, self-healing YouTube engine, cloud sync &amp; PWA controls
+          </p>
+        </div>
       </div>
 
       {/* PWA Install Card */}
@@ -167,18 +179,18 @@ export default function SettingsScreen() {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-white/5 px-3.5 py-2.5">
-            <div className="min-w-0 flex-1">
-              <p className="flex items-center gap-1.5 text-xs font-bold">
-                <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+          <div className="flex flex-col gap-3 rounded-2xl bg-white/5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <p className="flex items-start gap-1.5 text-xs font-bold leading-snug">
+                <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
                 <span>{diagnostics?.lastHealResult || "Healthy"}</span>
               </p>
-              <p className="text-[11px] text-[var(--mf-text-secondary)]">
+              <p className="text-[11px] leading-relaxed text-[var(--mf-text-secondary)]">
                 Resolved {diagnostics?.resolvedCount ?? 0} streams · Bot-heals triggered:{" "}
                 {diagnostics?.botHealTriggeredCount ?? 0}
               </p>
             </div>
-            <div className="flex gap-2">
+            <div className="flex shrink-0 flex-wrap gap-2">
               <button
                 type="button"
                 onClick={() => void refreshDiagnostics()}
@@ -236,13 +248,13 @@ export default function SettingsScreen() {
         </div>
 
         <div className="mf-glass space-y-3 rounded-3xl p-4">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <p className="text-xs font-bold">Stream & Download Quality</p>
+              <p className="text-xs font-bold">Stream &amp; Download Quality</p>
               <p className="text-[11px] text-[var(--mf-text-secondary)]">
                 {webControl.forceAudioQuality
                   ? `Locked to ${effectiveAudioQuality} by Infinity Master`
-                  : "Controls bitrate/itag ranking"}
+                  : "Controls bitrate & codec priority for exact matched streams"}
               </p>
             </div>
             <select
@@ -250,79 +262,50 @@ export default function SettingsScreen() {
               disabled={webControl.forceAudioQuality}
               value={effectiveAudioQuality}
               onChange={(e) => void updatePreferences({ audioQuality: e.target.value as AudioQuality })}
-              className="rounded-xl border border-[var(--mf-border)] bg-[var(--mf-dialog)] px-3 py-1.5 text-xs font-bold outline-none disabled:opacity-60"
+              className="w-full rounded-xl border border-[var(--mf-border)] bg-[var(--mf-dialog)] px-3 py-2 text-xs font-bold outline-none disabled:opacity-60 sm:w-auto"
             >
               <option value="Low">Low (~50k Data Saver)</option>
               <option value="Medium">Medium (128k AAC)</option>
               <option value="High">High (160k Clarity)</option>
-              <option value="Lossless">Lossless (320k Studio AAC)</option>
+              <option value="Lossless">Lossless (Studio Bitrate)</option>
             </select>
           </div>
 
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center justify-between gap-3 rounded-2xl bg-white/5 px-3.5 py-2.5">
             <div>
-              <p className="text-xs font-bold">5-Band Equalizer Preset</p>
+              <p className="text-xs font-bold">Hardware Offload Audio Pipeline</p>
               <p className="text-[11px] text-[var(--mf-text-secondary)]">
-                {isFeatureEnabled("equalizer")
-                  ? "Real-time Web Audio filter curve"
-                  : "Equalizer disabled by Infinity Master"}
+                Bit-exact native output with zero background crackle or distortion
               </p>
             </div>
-            <select
-              disabled={!isFeatureEnabled("equalizer")}
-              value={preferences.equalizerPreset}
-              onChange={(e) =>
-                void updatePreferences({ equalizerPreset: e.target.value as EqualizerPresetName })
-              }
-              className="rounded-xl border border-[var(--mf-border)] bg-[var(--mf-dialog)] px-3 py-1.5 text-xs font-bold outline-none disabled:opacity-60"
-            >
-              {(Object.keys(EQ_PRESETS) as EqualizerPresetName[]).map((k) => (
-                <option key={k} value={k}>
-                  {EQ_PRESETS[k].label}
-                </option>
-              ))}
-            </select>
+            <span className="shrink-0 rounded-full bg-emerald-500/20 px-3 py-1 text-[11px] font-bold text-emerald-400">
+              ACTIVE
+            </span>
           </div>
 
-          {[
-            {
-              label: "Skip Silence",
-              desc: "Accelerates past dead air automatically",
-              val: preferences.skipSilence,
-              key: "skipSilence" as const,
-            },
-            {
-              label: "Volume Normalization",
-              desc: "Dynamic loudness leveling across tracks",
-              val: preferences.volumeNormalization,
-              key: "volumeNormalization" as const,
-            },
-            {
-              label: "Auto-Download Liked Tracks",
-              desc: "Save favorites offline automatically",
-              val: preferences.autoDownloadLiked,
-              key: "autoDownloadLiked" as const,
-            },
-          ].map((row) => (
-            <button
-              key={row.key}
-              type="button"
-              onClick={() => void updatePreferences({ [row.key]: !row.val })}
-              className="flex w-full items-center justify-between rounded-2xl bg-white/5 px-3.5 py-2.5 text-left"
+          <button
+            type="button"
+            onClick={() =>
+              void updatePreferences({ autoDownloadLiked: !preferences.autoDownloadLiked })
+            }
+            className="flex w-full items-center justify-between rounded-2xl bg-white/5 px-3.5 py-2.5 text-left"
+          >
+            <div>
+              <p className="text-xs font-bold">Auto-Download Liked Tracks</p>
+              <p className="text-[11px] text-[var(--mf-text-secondary)]">
+                Save favorites offline automatically
+              </p>
+            </div>
+            <span
+              className={`rounded-full px-3 py-1 text-[11px] font-bold ${
+                preferences.autoDownloadLiked
+                  ? "bg-emerald-500/20 text-emerald-400"
+                  : "bg-white/10 text-[var(--mf-text-tertiary)]"
+              }`}
             >
-              <div>
-                <p className="text-xs font-bold">{row.label}</p>
-                <p className="text-[11px] text-[var(--mf-text-secondary)]">{row.desc}</p>
-              </div>
-              <span
-                className={`rounded-full px-3 py-1 text-[11px] font-bold ${
-                  row.val ? "bg-emerald-500/20 text-emerald-400" : "bg-white/10 text-[var(--mf-text-tertiary)]"
-                }`}
-              >
-                {row.val ? "ON" : "OFF"}
-              </span>
-            </button>
-          ))}
+              {preferences.autoDownloadLiked ? "ON" : "OFF"}
+            </span>
+          </button>
         </div>
       </section>
 

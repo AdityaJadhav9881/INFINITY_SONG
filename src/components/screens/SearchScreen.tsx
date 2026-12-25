@@ -23,11 +23,17 @@ export default function SearchScreen({
   externalBrowse,
   onClearExternalBrowse,
   onOpenContextMenu,
+  onBack,
+  onSubViewChange,
+  closeSubViewNonce = 0,
 }: {
   initialQuery?: string;
   externalBrowse?: { browseId: string; kind: "artist" | "album" } | null;
   onClearExternalBrowse?: () => void;
   onOpenContextMenu: (item: Track | SearchResultItem) => void;
+  onBack?: () => void;
+  onSubViewChange?: (open: boolean) => void;
+  closeSubViewNonce?: number;
 }) {
   const {
     searchHistory,
@@ -94,9 +100,11 @@ export default function SearchScreen({
       if (d.artist) {
         setAlbumView(null);
         setArtistView(d.artist);
+        onSubViewChange?.(true);
       } else if (d.album) {
         setArtistView(null);
         setAlbumView(d.album);
+        onSubViewChange?.(true);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not load details");
@@ -126,6 +134,16 @@ export default function SearchScreen({
   }, [externalBrowse]);
 
   useEffect(() => {
+    if (!closeSubViewNonce) return;
+    void Promise.resolve().then(() => {
+      setArtistView(null);
+      setAlbumView(null);
+      onSubViewChange?.(false);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [closeSubViewNonce]);
+
+  useEffect(() => {
     const q = query.trim();
     if (!q || artistView || albumView) return;
     const timer = window.setTimeout(() => {
@@ -141,10 +159,13 @@ export default function SearchScreen({
 
   if (artistView) {
     return (
-      <div className="space-y-6 pb-44">
+      <div className="space-y-6 pb-48">
         <button
           type="button"
-          onClick={() => setArtistView(null)}
+          onClick={() => {
+            setArtistView(null);
+            onSubViewChange?.(false);
+          }}
           className="mf-glass inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-bold"
         >
           <ArrowLeft className="h-4 w-4" /> Back to Search
@@ -252,10 +273,13 @@ export default function SearchScreen({
 
   if (albumView) {
     return (
-      <div className="space-y-6 pb-44">
+      <div className="space-y-6 pb-48">
         <button
           type="button"
-          onClick={() => setAlbumView(null)}
+          onClick={() => {
+            setAlbumView(null);
+            onSubViewChange?.(false);
+          }}
           className="mf-glass inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-bold"
         >
           <ArrowLeft className="h-4 w-4" /> Back to Search
@@ -327,11 +351,23 @@ export default function SearchScreen({
   }
 
   return (
-    <div className="space-y-5 pb-44">
-      <h1 className="pt-2 text-2xl font-extrabold tracking-tight sm:text-3xl">Search Music</h1>
+    <div className="space-y-5 pb-48">
+      <div className="flex items-center gap-3 pt-2">
+        {onBack && (
+          <button
+            type="button"
+            onClick={onBack}
+            aria-label="Go back"
+            className="mf-glass flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--mf-text-secondary)] transition hover:text-[var(--mf-text)]"
+          >
+            <ArrowLeft className="h-4 w-4" />
+          </button>
+        )}
+        <h1 className="text-2xl font-extrabold tracking-tight sm:text-3xl">Search Music</h1>
+      </div>
 
-      {/* Search Bar + Autocomplete */}
-      <div className="relative">
+      {/* Search Bar + In-Flow Autocomplete (never overlaps tabs or history below) */}
+      <div className="space-y-2">
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -374,7 +410,19 @@ export default function SearchScreen({
         </form>
 
         {query.trim().length > 0 && showSuggestions && suggestions.length > 0 && (
-          <div className="mf-glass-mid absolute inset-x-0 top-full z-20 mt-1.5 overflow-hidden rounded-2xl shadow-2xl">
+          <div className="overflow-hidden rounded-2xl border border-[var(--mf-border-strong)] bg-[var(--mf-dialog)] shadow-xl">
+            <div className="flex items-center justify-between border-b border-[var(--mf-border)] px-4 py-2">
+              <span className="text-[10px] font-bold tracking-wider text-[var(--mf-text-tertiary)] uppercase">
+                Suggestions
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowSuggestions(false)}
+                className="text-[11px] font-semibold text-[var(--mf-text-secondary)] hover:text-[var(--mf-text)]"
+              >
+                Hide
+              </button>
+            </div>
             {suggestions.map((sug) => (
               <button
                 key={sug}
@@ -385,8 +433,8 @@ export default function SearchScreen({
                 }}
                 className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-xs font-medium hover:bg-white/10"
               >
-                <Search className="h-3.5 w-3.5 text-[var(--mf-text-tertiary)]" />
-                <span>{sug}</span>
+                <Search className="h-3.5 w-3.5 shrink-0 text-[var(--mf-text-tertiary)]" />
+                <span className="truncate">{sug}</span>
               </button>
             ))}
           </div>

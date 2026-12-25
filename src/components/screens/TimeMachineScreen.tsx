@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Clock, Play, Sparkles } from "lucide-react";
+import { ArrowLeft, Clock, Play, Sparkles } from "lucide-react";
 import { useMusic } from "@/context/MusicContext";
 import type { ListeningEvent } from "@/lib/types";
 
@@ -14,7 +14,7 @@ function formatDur(ms: number): string {
   return h > 0 ? `${h}h ${m % 60}m` : `${m}m`;
 }
 
-export default function TimeMachineScreen() {
+export default function TimeMachineScreen({ onBack }: { onBack?: () => void }) {
   const { events, tracks, playTrack } = useMusic();
   const [period, setPeriod] = useState<Period>("ALL");
   const [nowRef] = useState(() => Date.now());
@@ -60,13 +60,25 @@ export default function TimeMachineScreen() {
   }, [filtered]);
 
   return (
-    <div className="space-y-6 pb-44">
-      <div className="pt-2">
-        <div className="flex items-center gap-2">
-          <Clock className="h-5 w-5 text-[var(--mf-accent)]" />
-          <h1 className="text-2xl font-extrabold tracking-tight sm:text-3xl">Time Machine</h1>
+    <div className="space-y-6 pb-48">
+      <div className="flex items-start gap-3 pt-2">
+        {onBack && (
+          <button
+            type="button"
+            onClick={onBack}
+            aria-label="Go back"
+            className="mf-glass mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--mf-text-secondary)] transition hover:text-[var(--mf-text)]"
+          >
+            <ArrowLeft className="h-4 w-4" />
+          </button>
+        )}
+        <div>
+          <div className="flex items-center gap-2">
+            <Clock className="h-5 w-5 text-[var(--mf-accent)]" />
+            <h1 className="text-2xl font-extrabold tracking-tight sm:text-3xl">Time Machine</h1>
+          </div>
+          <p className="mt-1 text-xs text-[var(--mf-text-secondary)]">Your listening journey across time</p>
         </div>
-        <p className="mt-1 text-xs text-[var(--mf-text-secondary)]">Your listening journey across time</p>
       </div>
 
       {/* Stats Row */}

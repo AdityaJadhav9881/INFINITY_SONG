@@ -18,14 +18,12 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
-  Sliders,
   Timer,
   Trash2,
 } from "lucide-react";
 import { useMusic } from "@/context/MusicContext";
 import { extractArtworkColors, type DynamicArtworkTheme } from "@/lib/artworkColors";
-import { EQ_PRESETS } from "@/lib/audioEffects";
-import type { EqualizerPresetName, LyricsPayload } from "@/lib/types";
+import type { LyricsPayload } from "@/lib/types";
 
 function formatMs(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return "0:00";
@@ -81,8 +79,6 @@ export default function MainPlayerScreen({
     downloadJobs,
     sleepRemainingSec,
     visualizerBars,
-    preferences,
-    updatePreferences,
     togglePlayPause,
     skipNext,
     skipPrevious,
@@ -97,12 +93,10 @@ export default function MainPlayerScreen({
     isFeatureEnabled,
   } = useMusic();
 
-  const [tab, setTab] = useState<"player" | "queue" | "lyrics" | "eq">("player");
+  const [tab, setTab] = useState<"player" | "queue" | "lyrics">("player");
   const lyricsEnabled = isFeatureEnabled("lyrics");
-  const eqEnabled = isFeatureEnabled("equalizer");
   const downloadsEnabled = isFeatureEnabled("downloads");
-  const visibleTab =
-    (tab === "lyrics" && !lyricsEnabled) || (tab === "eq" && !eqEnabled) ? "player" : tab;
+  const visibleTab = tab === "lyrics" && !lyricsEnabled ? "player" : tab;
   const [artTheme, setArtTheme] = useState<DynamicArtworkTheme>({
     primaryAccent: "#7C6CFF",
     secondaryAccent: "#22D3EE",
@@ -219,32 +213,34 @@ export default function MainPlayerScreen({
         backgroundImage: `radial-gradient(90vw 55vh at 50% 10%, ${artTheme.primaryAccent}44, transparent 70%), radial-gradient(75vw 50vh at 80% 90%, ${artTheme.secondaryAccent}24, transparent 70%)`,
       }}
     >
-      {/* Top Bar */}
-      <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-2 px-4 pt-4 pb-2">
+      {/* Top Bar — symmetric left/right slots keep the pill strip centered */}
+      <div className="mx-auto grid w-full max-w-4xl grid-cols-[52px_1fr_52px] items-center gap-2 px-4 pt-4 pb-2">
         <button
           type="button"
           onClick={onClose}
-          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/10 transition hover:bg-white/20"
+          className="flex h-10 w-10 items-center justify-center justify-self-start rounded-full bg-white/10 transition hover:bg-white/20"
           aria-label="Minimize player"
         >
           <ChevronDown className="h-5 w-5" />
         </button>
 
-        {/* Pill Tabs — horizontally scrollable so the strip never overflows
-            narrow (<=390px) phone viewports. */}
-        <div className="flex min-w-0 flex-1 items-center justify-center gap-1 overflow-x-auto rounded-full bg-black/35 p-1 backdrop-blur-md [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        {/* Symmetric Centered Pill Tabs (Now Playing · Lyrics · Queue) */}
+        <div
+          className={`mx-auto grid w-full max-w-[300px] items-center gap-1 rounded-full bg-black/45 p-1 backdrop-blur-md ${
+            lyricsEnabled ? "grid-cols-3" : "grid-cols-2 max-w-[210px]"
+          }`}
+        >
           {[
             { id: "player" as const, label: "Now Playing" },
             ...(lyricsEnabled ? [{ id: "lyrics" as const, label: "Lyrics" }] : []),
             { id: "queue" as const, label: `Queue (${queue.length})` },
-            ...(eqEnabled ? [{ id: "eq" as const, label: "EQ" }] : []),
           ].map((t) => (
             <button
               key={t.id}
               type="button"
               onClick={() => setTab(t.id)}
-              className={`shrink-0 rounded-full px-3 py-1.5 text-[11px] font-bold whitespace-nowrap transition ${
-                visibleTab === t.id ? "bg-white text-black" : "text-white/70 hover:text-white"
+              className={`rounded-full px-2.5 py-1.5 text-center text-[11px] font-bold whitespace-nowrap transition ${
+                visibleTab === t.id ? "bg-white text-black shadow-sm" : "text-white/75 hover:text-white"
               }`}
             >
               {t.label}
@@ -256,13 +252,13 @@ export default function MainPlayerScreen({
           type="button"
           onClick={onOpenSleepTimer}
           aria-label="Sleep timer"
-          className={`flex h-10 shrink-0 items-center gap-1 rounded-full px-3 text-xs font-bold transition ${
+          className={`flex h-10 min-w-10 items-center justify-center justify-self-end gap-1 rounded-full px-2.5 text-xs font-bold transition ${
             sleepRemainingSec !== null ? "bg-white/20 text-white" : "bg-white/10 text-white/80 hover:bg-white/20"
           }`}
         >
-          <Timer className="h-4 w-4" />
+          <Timer className="h-4 w-4 shrink-0" />
           {sleepRemainingSec !== null && (
-            <span>{Math.ceil(sleepRemainingSec / 60)}m</span>
+            <span className="text-[11px]">{Math.ceil(sleepRemainingSec / 60)}m</span>
           )}
         </button>
       </div>
@@ -601,64 +597,6 @@ export default function MainPlayerScreen({
                   </div>
                 );
               })}
-            </div>
-          </div>
-        )}
-
-        {visibleTab === "eq" && (
-          <div className="my-2 flex-1 space-y-4 overflow-y-auto rounded-3xl border border-white/10 bg-black/25 p-5 backdrop-blur-md">
-            <div className="flex items-center gap-2 text-xs font-bold text-white/75">
-              <Sliders className="h-4 w-4" />
-              <span>5-Band Web Audio Equalizer & Effects</span>
-            </div>
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-              {(Object.keys(EQ_PRESETS) as EqualizerPresetName[]).map((key) => {
-                const preset = EQ_PRESETS[key];
-                const selected = preferences.equalizerPreset === key;
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => void updatePreferences({ equalizerPreset: key })}
-                    className={`rounded-2xl border px-3 py-3 text-left transition ${
-                      selected
-                        ? "border-white bg-white/20 font-bold"
-                        : "border-white/10 bg-white/5 text-white/75 hover:bg-white/10"
-                    }`}
-                  >
-                    <p className="text-xs font-bold">{preset.label}</p>
-                    <p className="mt-0.5 text-[10px] text-white/60">
-                      {preset.gains.map((g) => (g >= 0 ? `+${g}` : g)).join(" / ")} dB
-                    </p>
-                  </button>
-                );
-              })}
-            </div>
-            <div className="space-y-2 pt-2">
-              <button
-                type="button"
-                onClick={() => void updatePreferences({ skipSilence: !preferences.skipSilence })}
-                className="flex w-full items-center justify-between rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-xs font-bold"
-              >
-                <span>Skip Silence</span>
-                <span className={preferences.skipSilence ? "text-emerald-400" : "text-white/50"}>
-                  {preferences.skipSilence ? "ON" : "OFF"}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  void updatePreferences({ volumeNormalization: !preferences.volumeNormalization })
-                }
-                className="flex w-full items-center justify-between rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-xs font-bold"
-              >
-                <span>Volume Normalization (Compressor)</span>
-                <span
-                  className={preferences.volumeNormalization ? "text-emerald-400" : "text-white/50"}
-                >
-                  {preferences.volumeNormalization ? "ON" : "OFF"}
-                </span>
-              </button>
             </div>
           </div>
         )}

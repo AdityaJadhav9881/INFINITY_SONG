@@ -526,33 +526,43 @@ async function resolveViaDirectAacCdn(
         const enc = item.more_info?.encrypted_media_url;
         if (!enc) continue;
         const candTitle = cleanMusicQueryPart(decodeBasicEntities(item.title || "")).toLowerCase();
+        if (!candTitle) continue;
+        const candWords = candTitle.split(/\s+/).filter((w) => w.length >= 2);
         const candSub = decodeBasicEntities(item.subtitle || "").toLowerCase();
         const candArtists = (item.more_info?.artistMap?.primary_artists ?? [])
           .map((a) => (a.name || "").toLowerCase())
           .join(" ");
-        const titleHits = titleWords.filter((w) => candTitle.includes(w)).length;
-        if (titleWords.length > 0 && titleHits === 0) continue;
-        const exactBoost =
-          candTitle === cleanTitle.toLowerCase()
-            ? 8
-            : candTitle.includes(cleanTitle.toLowerCase()) || cleanTitle.toLowerCase().includes(candTitle)
-              ? 4
-              : 0;
+
+        const titleHits = titleWords.filter((w) => candWords.includes(w) || candTitle.includes(w)).length;
+        const titleRatio = titleWords.length > 0 ? titleHits / titleWords.length : 0;
+        const candRatio = candWords.length > 0 ? titleHits / candWords.length : 0;
+        const exactTitleMatch = candTitle === cleanTitle.toLowerCase();
+
+        // Reject weak partial overlaps so lookalike songs never hijack the requested track
+        if (!exactTitleMatch && (titleRatio < 0.75 || candRatio < 0.6)) continue;
+
         const artistHits = artistWords.filter(
           (w) => candSub.includes(w) || candArtists.includes(w),
         ).length;
-        const remixPenalty =
-          (/remix|lofi|slowed|reverb|cover|karaoke|instrumental/i.test(candTitle) &&
-            !/remix|lofi|slowed|reverb|cover|karaoke|instrumental/i.test(rawTitle))
-            ? -3
-            : 0;
-        const score = titleHits * 3 + exactBoost + artistHits * 2 + remixPenalty;
+        // If we know the artist, require an artist match unless the song title is multi-word exact
+        if (artistWords.length > 0 && artistHits === 0 && !(exactTitleMatch && titleWords.length >= 3)) {
+          continue;
+        }
+
+        const variantRegex = /\b(remix|lofi|slowed|reverb|cover|karaoke|instrumental|mashup|version)\b/i;
+        if (variantRegex.test(candTitle) !== variantRegex.test(rawTitle)) {
+          continue;
+        }
+
+        const exactBoost = exactTitleMatch ? 12 : 4;
+        const score = titleHits * 3 + exactBoost + artistHits * 4;
         if (score > bestScore) {
           bestScore = score;
           bestEnc = enc;
         }
       }
-      if (bestEnc && bestScore >= 3) break;
+      if (bestEnc && bestScore >= 12) break;
+      bestEnc = null;
     } catch {
       // Try next query variant
     }
@@ -609,11 +619,11 @@ async function resolveViaDirectAacCdn(
 }
 
 /**
- * Multi-client anti-bot stream resolver with distinct quality tiers:
- *  - `Lossless`: prefers 320kbps Studio AAC CDN -> else highest-bitrate YouTube Opus/AAC
- *  - `High`: prefers 160kbps AAC CDN -> else YouTube 251 Opus (~146-160k) / 140 AAC
- *  - `Medium`: prefers YouTube 140 AAC (~130k) -> fallback 160k AAC CDN
- *  - `Low`: prefers YouTube 249/139 (~50k Data Saver) -> fallback 96k AAC CDN
+ * Multi-client anti-bot stream resolver prioritizing exact `videoId` audio first:
+ *  - Tier 1: VISIONOS pure-Node direct stream (exact `videoId`)
+ *  - Tier 2: InnerTube multi-client rotation (`IOS`, `YTMUSIC_ANDROID`, `TV`, `WEB_EMBEDDED`, `YTMUSIC`, `WEB`)
+ *  - Tier 3: Local `yt-dlp` fallback (when Python yt-dlp is available)
+ *  - Tier 4: Strict-verified Direct AAC CDN (only if ALL exact-ID YouTube tiers fail AND title+artist strongly match)
  */
 export async function resolveAudioStream(
   rawVideoId: string,
@@ -630,23 +640,7 @@ export async function resolveAudioStream(
     return cached;
   }
 
-  // High (160k AAC) and Lossless (320k Studio AAC) try Direct AAC CDN first so quality tiers
-  // deliver genuine higher bitrates instead of topping out at YouTube's ~130k free-tier ceiling.
-  if (quality === "Lossless" || quality === "High") {
-    try {
-      const aacStream = await resolveViaDirectAacCdn(videoId, quality, hints);
-      if (aacStream) {
-        state.activeClient = aacStream.clientUsed;
-        state.resolvedCount += 1;
-        state.streamCache.set(cacheKey, aacStream);
-        return aacStream;
-      }
-    } catch {
-      // Fall through to VISIONOS
-    }
-  }
-
-  // Tier 1 / Fallback: VISIONOS pure-Node direct stream (~450ms on unblocked IPs)
+  // Tier 1: VISIONOS pure-Node exact videoId direct stream
   try {
     const vision = await resolveViaVisionOS(videoId, quality, false);
     if (vision) {
@@ -657,27 +651,12 @@ export async function resolveAudioStream(
       return vision;
     }
   } catch {
-    // Fall through to Direct AAC / InnerTube
+    // Fall through to InnerTube multi-client rotation
   }
 
-  // Direct AAC CDN fallback for Medium/Low when YouTube blocks datacenter IPs (e.g. Vercel)
-  if (quality === "Medium" || quality === "Low") {
-    try {
-      const aacStream = await resolveViaDirectAacCdn(videoId, quality, hints);
-      if (aacStream) {
-        state.activeClient = aacStream.clientUsed;
-        state.resolvedCount += 1;
-        state.streamCache.set(cacheKey, aacStream);
-        return aacStream;
-      }
-    } catch {
-      // Fall through to InnerTube
-    }
-  }
-
-  // Tier 3: InnerTube multi-client rotation
+  // Tier 2: InnerTube multi-client rotation (exact videoId)
   const yt = await getInnertube(false);
-  const clientsToTry = ["TV", "IOS", "YTMUSIC_ANDROID", "WEB_EMBEDDED", "YTMUSIC", "WEB"] as const;
+  const clientsToTry = ["IOS", "YTMUSIC_ANDROID", "TV", "WEB_EMBEDDED", "YTMUSIC", "WEB"] as const;
   let lastError = "No playable audio formats returned";
 
   for (const client of clientsToTry) {
@@ -760,13 +739,26 @@ export async function resolveAudioStream(
     }
   }
 
-  // Tier 4: Local yt-dlp fallback
+  // Tier 3: Local yt-dlp fallback
   const ytDlpEntry = await resolveViaYtDlp(videoId, quality);
   if (ytDlpEntry) {
     state.activeClient = ytDlpEntry.clientUsed;
     state.resolvedCount += 1;
     state.streamCache.set(cacheKey, ytDlpEntry);
     return ytDlpEntry;
+  }
+
+  // Tier 4: Strict-verified Direct AAC CDN fallback (only when YouTube IPs are blocked and title+artist match)
+  try {
+    const aacStream = await resolveViaDirectAacCdn(videoId, quality, hints);
+    if (aacStream) {
+      state.activeClient = aacStream.clientUsed;
+      state.resolvedCount += 1;
+      state.streamCache.set(cacheKey, aacStream);
+      return aacStream;
+    }
+  } catch {
+    // Proceed to self-heal retry
   }
 
   if (allowSelfHeal) {

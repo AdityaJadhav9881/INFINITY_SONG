@@ -28,12 +28,14 @@ export default function LibraryScreen({
   onSelectPlaylistId,
   onNavigate,
   onOpenContextMenu,
+  onBack,
 }: {
   initialFilter?: LibraryFilter;
   selectedPlaylistId: string | null;
   onSelectPlaylistId: (id: string | null) => void;
   onNavigate: (tab: NavTab) => void;
   onOpenContextMenu: (item: Track | SearchResultItem) => void;
+  onBack?: () => void;
 }) {
   const {
     tracks,
@@ -246,9 +248,21 @@ export default function LibraryScreen({
   }
 
   return (
-    <div className="space-y-5 pb-44">
+    <div className="space-y-5 pb-48">
       <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-        <h1 className="text-2xl font-extrabold tracking-tight sm:text-3xl">Your Library</h1>
+        <div className="flex items-center gap-3">
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              aria-label="Go back"
+              className="mf-glass flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--mf-text-secondary)] transition hover:text-[var(--mf-text)]"
+            >
+              <ArrowLeft className="h-4 w-4" />
+            </button>
+          )}
+          <h1 className="text-2xl font-extrabold tracking-tight sm:text-3xl">Your Library</h1>
+        </div>
         <div className="flex items-center gap-2">
           <button
             type="button"

@@ -10,7 +10,6 @@ import React, {
   useState,
 } from "react";
 import type { User } from "firebase/auth";
-import { createWebAudioGraph, type WebAudioGraph } from "@/lib/audioEffects";
 import {
   DEFAULT_PREFERENCES,
   dbStore,
@@ -301,7 +300,6 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
   const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const graphRef = useRef<WebAudioGraph | null>(null);
   const activeObjectUrlRef = useRef<string | null>(null);
   const ytHostRef = useRef<HTMLDivElement | null>(null);
   const ytPlayerRef = useRef<YtPlayerLike | null>(null);
@@ -339,10 +337,6 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     prefsRef.current = preferences;
-    if (graphRef.current) {
-      graphRef.current.applyPreset(preferences.equalizerPreset);
-      graphRef.current.applyVolumeNorm(preferences.volumeNormalization);
-    }
     if (typeof document === "undefined") return;
     const applyTheme = () => {
       const wantsLight =
@@ -687,21 +681,11 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
   const ensureAudioGraph = useCallback(() => {
     const audio = audioRef.current;
     if (!audio) return;
-    // Keep pitch constant if skip-silence ever nudges playbackRate.
+    // Play natively via browser/OS hardware audio offload with zero WebAudio
+    // gain boost or compressor distortion when running in the background.
     audio.preservesPitch = true;
-    if (!graphRef.current) {
-      try {
-        const graph = createWebAudioGraph(audio);
-        if (graph) {
-          graph.applyPreset(prefsRef.current.equalizerPreset);
-          graph.applyVolumeNorm(prefsRef.current.volumeNormalization);
-          graphRef.current = graph;
-        }
-      } catch {
-        // Non-blocking: native HTML5 audio plays cleanly even if WebAudio refuses
-      }
-    }
-    void graphRef.current?.resumeIfSuspended();
+    audio.playbackRate = 1;
+    audio.volume = 1;
   }, []);
 
   const stopYtBridge = useCallback(() => {
@@ -1349,52 +1333,38 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     [syncToCloud],
   );
 
-  // Audio Visualizer + Skip Silence + Periodic Resume Save Loop
+  // Ambient Visualizer Wave + Periodic Resume Save Loop (without AudioContext hijack)
   useEffect(() => {
     if (!isPlaying) return;
-    let raf = 0;
+    let lastTick = 0;
     let lastSave = 0;
-    let lastBarPush = 0;
-    let lastBarsKey = "";
-    let silentStreak = 0;
+    let phase = 0;
 
-    const frame = (now: number) => {
-      const graph = graphRef.current;
+    const timer = window.setInterval(() => {
+      const now = performance.now();
       const audio = audioRef.current;
-      if (graph) {
-        const { bars, isSilent } = graph.readBarsAndEnergy(24);
 
-        // Throttled + quantised: pushing a fresh array into context on every
-        // animation frame re-renders every consumer of useMusic() ~60x/sec,
-        // which competes with the audio pipeline and causes audible dropouts.
-        if (now - lastBarPush >= 33) {
-          lastBarPush = now;
-          const key = bars.map((b) => Math.round(b * 24)).join(",");
-          if (key !== lastBarsKey) {
-            lastBarsKey = key;
-            setVisualizerBars(bars);
-          }
-        }
-
-        if (audio && prefsRef.current.skipSilence) {
-          const dur = audio.duration;
-          const finite = Number.isFinite(dur) && dur > 10;
-          // Never trim the intro or the outro — only genuine mid-track dead air.
-          const guard = finite ? Math.max(3, dur * 0.12) : 3;
-          const inSafeZone =
-            finite && audio.currentTime > guard && dur - audio.currentTime > guard;
-          // ~400ms of *continuous* low energy, so quiet notes, fades and
-          // reverb tails are never mistaken for silence.
-          silentStreak = isSilent ? silentStreak + 1 : 0;
-          if (inSafeZone && silentStreak > 24) {
-            if (audio.playbackRate !== 1.5) audio.playbackRate = 1.5;
-          } else if (audio.playbackRate !== 1) {
-            audio.playbackRate = 1;
-          }
-        } else if (audio && audio.playbackRate !== 1) {
-          audio.playbackRate = 1;
+      // Only animate visualizer bars when tab is foregrounded to save background battery/CPU
+      if (typeof document === "undefined" || !document.hidden) {
+        if (now - lastTick >= 90) {
+          lastTick = now;
+          phase += 0.28;
+          const bars = Array.from({ length: 24 }, (_, i) => {
+            const centerBias = 1 - Math.abs(i - 11.5) / 16;
+            const wave =
+              0.38 +
+              0.34 * Math.sin(phase + i * 0.55) +
+              0.22 * Math.cos(phase * 1.4 - i * 0.32);
+            return Math.max(0.12, Math.min(0.95, wave * (0.65 + centerBias * 0.45)));
+          });
+          setVisualizerBars(bars);
         }
       }
+
+      if (audio && audio.playbackRate !== 1) {
+        audio.playbackRate = 1;
+      }
+
       if (audio && now - lastSave > 4000 && indexRef.current >= 0) {
         lastSave = now;
         const cur = queueRef.current[indexRef.current];
@@ -1405,13 +1375,18 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
             lastPlayedDurationMs: Math.round((audio.duration || 0) * 1000),
           };
           void dbStore.upsertTrack(updated);
-          persistQueueSnapshot(queueRef.current, indexRef.current, shuffleRef.current, repeatRef.current, updated.lastPlayedPositionMs);
+          persistQueueSnapshot(
+            queueRef.current,
+            indexRef.current,
+            shuffleRef.current,
+            repeatRef.current,
+            updated.lastPlayedPositionMs,
+          );
         }
       }
-      raf = window.requestAnimationFrame(frame);
-    };
-    raf = window.requestAnimationFrame(frame);
-    return () => window.cancelAnimationFrame(raf);
+    }, 100);
+
+    return () => window.clearInterval(timer);
   }, [isPlaying, persistQueueSnapshot]);
 
   // Sleep Timer countdown
@@ -1827,7 +1802,6 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
       </div>
       <audio
         ref={audioRef}
-        crossOrigin="anonymous"
         preload="auto"
         onLoadedMetadata={() => {
           const audio = audioRef.current;

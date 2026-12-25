@@ -1,6 +1,6 @@
 "use client";
 
-import { CloudDownload, HardDrive, Loader2, Play, Trash2 } from "lucide-react";
+import { ArrowLeft, CloudDownload, HardDrive, Loader2, Play, Trash2 } from "lucide-react";
 import { useMusic } from "@/context/MusicContext";
 
 function formatBytes(bytes: number): string {
@@ -10,7 +10,7 @@ function formatBytes(bytes: number): string {
   return `${Math.round(bytes / 1024)} KB`;
 }
 
-export default function DownloadsScreen() {
+export default function DownloadsScreen({ onBack }: { onBack?: () => void }) {
   const { offlineTracks, downloadJobs, preferences, playTrack, deleteOfflineTrack } = useMusic();
 
   const activeJobs = Object.values(downloadJobs).filter(
@@ -19,13 +19,25 @@ export default function DownloadsScreen() {
   const totalBytes = offlineTracks.reduce((sum, t) => sum + t.sizeBytes, 0);
 
   return (
-    <div className="space-y-6 pb-44">
-      <div className="pt-2">
-        <h1 className="text-2xl font-extrabold tracking-tight sm:text-3xl">Offline Downloads</h1>
-        <p className="mt-1 text-xs text-[var(--mf-text-secondary)]">
-          Saved in browser storage for zero-network playback · Target Quality:{" "}
-          <span className="font-bold text-[var(--mf-accent)]">{preferences.audioQuality}</span>
-        </p>
+    <div className="space-y-6 pb-48">
+      <div className="flex items-start gap-3 pt-2">
+        {onBack && (
+          <button
+            type="button"
+            onClick={onBack}
+            aria-label="Go back"
+            className="mf-glass mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--mf-text-secondary)] transition hover:text-[var(--mf-text)]"
+          >
+            <ArrowLeft className="h-4 w-4" />
+          </button>
+        )}
+        <div>
+          <h1 className="text-2xl font-extrabold tracking-tight sm:text-3xl">Offline Downloads</h1>
+          <p className="mt-1 text-xs text-[var(--mf-text-secondary)]">
+            Saved in browser storage for zero-network playback · Target Quality:{" "}
+            <span className="font-bold text-[var(--mf-accent)]">{preferences.audioQuality}</span>
+          </p>
+        </div>
       </div>
 
       {/* Storage Banner */}

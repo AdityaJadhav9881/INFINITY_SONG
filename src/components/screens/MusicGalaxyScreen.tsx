@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Orbit, ZoomIn, ZoomOut } from "lucide-react";
+import { ArrowLeft, Orbit, ZoomIn, ZoomOut } from "lucide-react";
 import { useMusic } from "@/context/MusicContext";
 import type { Track } from "@/lib/types";
 
@@ -13,7 +13,7 @@ interface GalaxyNode {
   color: string;
 }
 
-export default function MusicGalaxyScreen() {
+export default function MusicGalaxyScreen({ onBack }: { onBack?: () => void }) {
   const { tracks, favoriteIds, currentTrack, playTrack, preferences } = useMusic();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [zoom, setZoom] = useState(1);
@@ -138,16 +138,28 @@ export default function MusicGalaxyScreen() {
   };
 
   return (
-    <div className="space-y-4 pb-44">
-      <div className="flex items-center justify-between pt-2">
-        <div>
-          <div className="flex items-center gap-2">
-            <Orbit className="h-5 w-5 text-cyan-400" />
-            <h1 className="text-2xl font-extrabold tracking-tight sm:text-3xl">Music Galaxy</h1>
+    <div className="space-y-4 pb-48">
+      <div className="flex items-center justify-between gap-2 pt-2">
+        <div className="flex items-start gap-3">
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              aria-label="Go back"
+              className="mf-glass mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--mf-text-secondary)] transition hover:text-[var(--mf-text)]"
+            >
+              <ArrowLeft className="h-4 w-4" />
+            </button>
+          )}
+          <div>
+            <div className="flex items-center gap-2">
+              <Orbit className="h-5 w-5 text-cyan-400" />
+              <h1 className="text-2xl font-extrabold tracking-tight sm:text-3xl">Music Galaxy</h1>
+            </div>
+            <p className="mt-1 text-xs text-[var(--mf-text-secondary)]">
+              Interactive 2D constellation of your library ({nodes.length} nodes). Drag to pan, tap any star to play.
+            </p>
           </div>
-          <p className="mt-1 text-xs text-[var(--mf-text-secondary)]">
-            Interactive 2D constellation of your library ({nodes.length} nodes). Drag to pan, tap any star to play.
-          </p>
         </div>
 
         <div className="flex gap-1.5">
