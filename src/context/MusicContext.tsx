@@ -1162,7 +1162,15 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
           ? webControlRef.current.audioQuality
           : prefsRef.current.audioQuality;
         const res = await fetch(buildStreamUrl(track, activeQuality));
-        if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+        if (!res.ok || !res.body) {
+          const errJson = (await res.json().catch(() => null)) as { error?: string } | null;
+          const detail = errJson?.error || `HTTP ${res.status}`;
+          throw new Error(
+            /LOGIN_REQUIRED|bot/i.test(detail)
+              ? "Stream blocked by YouTube anti-bot — link YouTube TV OAuth2 in Infinity Master (/web) to enable offline downloads."
+              : detail,
+          );
+        }
 
         const total = Number(res.headers.get("content-length") || 0);
         const mimeType = res.headers.get("content-type") || "audio/mp4";
