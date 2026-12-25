@@ -42,6 +42,8 @@ interface CachedStream {
 interface EngineRuntimeState {
   innertube: Innertube | null;
   creating: Promise<Innertube> | null;
+  oauthInnertube: Innertube | null;
+  oauthCreating: Promise<Innertube | null> | null;
   activeClient: string;
   clientVersion: string;
   apiKey: string | null;
@@ -62,6 +64,8 @@ if (!g.__infinityYtState) {
   g.__infinityYtState = {
     innertube: null,
     creating: null,
+    oauthInnertube: null,
+    oauthCreating: null,
     activeClient: "VISIONOS",
     clientVersion: "1.02",
     apiKey: null,
@@ -125,15 +129,7 @@ async function getInnertube(forceRecreate = false): Promise<Innertube> {
     state.innertube = null;
     state.creating = null;
   }
-  if (state.innertube) {
-    if (!state.innertube.session.logged_in) {
-      const creds = await resolveOAuthTokens().catch(() => null);
-      if (creds) {
-        await state.innertube.session.signIn(creds).catch(() => {});
-      }
-    }
-    return state.innertube;
-  }
+  if (state.innertube) return state.innertube;
   const cookie = getYouTubeCookieHeader();
   if (!state.creating) {
     state.creating = Innertube.create({
@@ -141,16 +137,7 @@ async function getInnertube(forceRecreate = false): Promise<Innertube> {
       ...(cookie ? { cookie } : {}),
       ...(state.visitorData ? { visitor_data: state.visitorData } : {}),
     })
-      .then(async (yt) => {
-        yt.session.on("update-credentials", ({ credentials }) => {
-          if (credentials?.access_token && credentials?.refresh_token) {
-            void syncMasterYoutubeOAuth(credentials as StoredYoutubeOAuth);
-          }
-        });
-        const creds = await resolveOAuthTokens().catch(() => null);
-        if (creds) {
-          await yt.session.signIn(creds).catch(() => {});
-        }
+      .then((yt) => {
         state.innertube = yt;
         state.creating = null;
         return yt;
@@ -161,6 +148,43 @@ async function getInnertube(forceRecreate = false): Promise<Innertube> {
       });
   }
   return state.creating;
+}
+
+/**
+ * Isolated TV-only OAuth2 session so TV Bearer tokens are never sent to
+ * non-TV clients (`IOS`, `ANDROID_VR`, `WEB`) which reject TV tokens with HTTP 400.
+ */
+async function getOAuthInnertube(forceRecreate = false): Promise<Innertube | null> {
+  ensureInnertubeShim();
+  if (forceRecreate) {
+    state.oauthInnertube = null;
+    state.oauthCreating = null;
+  }
+  if (state.oauthInnertube?.session.logged_in) return state.oauthInnertube;
+  if (!state.oauthCreating) {
+    state.oauthCreating = (async () => {
+      const creds = await resolveOAuthTokens().catch(() => null);
+      if (!creds) return null;
+      const yt = await Innertube.create({
+        generate_session_locally: false,
+        ...(state.visitorData ? { visitor_data: state.visitorData } : {}),
+      });
+      yt.session.on("update-credentials", ({ credentials }) => {
+        if (credentials?.access_token && credentials?.refresh_token) {
+          void syncMasterYoutubeOAuth(credentials as StoredYoutubeOAuth);
+        }
+      });
+      await yt.session.signIn(creds);
+      if (!yt.session.logged_in) return null;
+      state.oauthInnertube = yt;
+      return yt;
+    })()
+      .catch(() => null)
+      .finally(() => {
+        state.oauthCreating = null;
+      });
+  }
+  return state.oauthCreating;
 }
 
 async function ensureVisitorContext(forceRefresh = false): Promise<{
@@ -526,126 +550,133 @@ export async function resolveAudioStream(
     }
   }
 
-  const yt = await getInnertube(false);
-  const oauthActive = yt.session.logged_in;
-
-  // Tier 1: When unauthenticated, try fast VISIONOS first (~450ms on residential IPs).
-  // When TV OAuth2 is linked, authenticated TV client runs before unauth VISIONOS.
-  if (!oauthActive) {
-    try {
-      const vision = await resolveViaVisionOS(videoId, quality, false);
-      if (vision) {
-        state.activeClient = vision.clientUsed;
-        state.clientVersion = "1.02";
-        state.resolvedCount += 1;
-        state.streamCache.set(cacheKey, vision);
-        return vision;
-      }
-    } catch {
-      // Fall through to InnerTube multi-client rotation
+  // Tier 1: Fast unauthenticated VISIONOS (~450ms on clean IPs)
+  try {
+    const vision = await resolveViaVisionOS(videoId, quality, false);
+    if (vision) {
+      state.activeClient = vision.clientUsed;
+      state.clientVersion = "1.02";
+      state.resolvedCount += 1;
+      state.streamCache.set(cacheKey, vision);
+      return vision;
     }
+  } catch {
+    // Fall through to InnerTube multi-client rotation
   }
 
-  // Tier 2: InnerTube multi-client rotation (TV OAuth prioritized when linked)
-  const clientsToTry = oauthActive
-    ? (["TV", "TV_EMBEDDED", "IOS", "ANDROID_VR", "YTMUSIC_ANDROID", "WEB_EMBEDDED", "YTMUSIC", "WEB"] as const)
-    : (["IOS", "ANDROID_VR", "YTMUSIC_ANDROID", "TV", "WEB_EMBEDDED", "YTMUSIC", "WEB"] as const);
+  // Tier 2: Unauthenticated InnerTube multi-client rotation (`IOS` first — bypasses many LOGIN_REQUIRED checks)
+  const yt = await getInnertube(false);
+  const clientsToTry = [
+    "IOS",
+    "ANDROID_VR",
+    "YTMUSIC_ANDROID",
+    "TV",
+    "WEB_EMBEDDED",
+    "YTMUSIC",
+    "WEB",
+  ] as const;
   let lastError = "No playable audio formats returned";
+
+  const tryInnerTubeClient = async (
+    clientYt: Innertube,
+    client: (typeof clientsToTry)[number],
+    labelOverride?: string,
+  ): Promise<CachedStream | null> => {
+    const info = await clientYt.getBasicInfo(videoId, { client });
+    const status = info.playability_status?.status;
+    if (status && status !== "OK") {
+      lastError = `${labelOverride || client}: ${status} ${info.playability_status?.reason ?? ""}`.trim();
+      return null;
+    }
+
+    const sd = info.streaming_data as
+      | {
+          expires?: Date;
+          adaptive_formats?: Array<{
+            itag?: number;
+            mime_type?: string;
+            bitrate?: number;
+            content_length?: number;
+            url?: string;
+            decipher?: (player: Innertube["session"]["player"]) => Promise<string> | string;
+          }>;
+          formats?: Array<{
+            itag?: number;
+            mime_type?: string;
+            bitrate?: number;
+            content_length?: number;
+            url?: string;
+            decipher?: (player: Innertube["session"]["player"]) => Promise<string> | string;
+          }>;
+        }
+      | undefined;
+
+    const combined = [...(sd?.adaptive_formats ?? []), ...(sd?.formats ?? [])];
+    const ranked = rankFormats(combined, quality);
+    if (ranked.length === 0) {
+      lastError = `${labelOverride || client}: no audio streams`;
+      return null;
+    }
+
+    for (const fmt of ranked.slice(0, 3)) {
+      const resolvedUrl =
+        fmt.url || (fmt.decipher ? await Promise.resolve(fmt.decipher(clientYt.session.player)) : "");
+      if (!resolvedUrl || !resolvedUrl.startsWith("https://")) continue;
+
+      const ua =
+        client === "IOS"
+          ? "com.google.ios.youtube/20.11.6 (iPhone10,4; U; CPU iOS 16_7_7 like Mac OS X)"
+          : client === "TV"
+            ? "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version"
+            : WEB_UA;
+      const probeRange =
+        Number(fmt.content_length ?? 0) > 1_100_000 ? "bytes=1048576-1049087" : "bytes=0-511";
+      const probe = await fetch(resolvedUrl, {
+        headers: { Range: probeRange, "User-Agent": ua },
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (probe.status !== 200 && probe.status !== 206) {
+        lastError = `${labelOverride || client}: upstream returned HTTP ${probe.status}`;
+        continue;
+      }
+      if (probe.body) await probe.body.cancel().catch(() => {});
+
+      const expMs = sd?.expires instanceof Date ? sd.expires.getTime() : Date.now() + 5 * 3600_000;
+      const entry: CachedStream = {
+        url: resolvedUrl,
+        mimeType: (fmt.mime_type || "audio/mp4").split(";")[0].trim() || "audio/mp4",
+        itag: Number(fmt.itag ?? 140),
+        contentLength: Number(fmt.content_length ?? -1),
+        bitrate: Number(fmt.bitrate ?? 0) || undefined,
+        expiresAtMs: expMs - 300_000,
+        clientUsed: labelOverride || client,
+        userAgent: ua,
+      };
+      state.activeClient = entry.clientUsed;
+      state.resolvedCount += 1;
+      state.streamCache.set(cacheKey, entry);
+      return entry;
+    }
+    return null;
+  };
 
   for (const client of clientsToTry) {
     try {
-      const info = await yt.getBasicInfo(videoId, { client });
-      const status = info.playability_status?.status;
-      if (status && status !== "OK") {
-        lastError = `${client}: ${status} ${info.playability_status?.reason ?? ""}`.trim();
-        continue;
-      }
-
-      const sd = info.streaming_data as
-        | {
-            expires?: Date;
-            adaptive_formats?: Array<{
-              itag?: number;
-              mime_type?: string;
-              bitrate?: number;
-              content_length?: number;
-              url?: string;
-              decipher?: (player: Innertube["session"]["player"]) => Promise<string> | string;
-            }>;
-            formats?: Array<{
-              itag?: number;
-              mime_type?: string;
-              bitrate?: number;
-              content_length?: number;
-              url?: string;
-              decipher?: (player: Innertube["session"]["player"]) => Promise<string> | string;
-            }>;
-          }
-        | undefined;
-
-      const combined = [...(sd?.adaptive_formats ?? []), ...(sd?.formats ?? [])];
-      const ranked = rankFormats(combined, quality);
-      if (ranked.length === 0) {
-        lastError = `${client}: no audio streams`;
-        continue;
-      }
-
-      for (const fmt of ranked.slice(0, 3)) {
-        const resolvedUrl =
-          fmt.url || (fmt.decipher ? await Promise.resolve(fmt.decipher(yt.session.player)) : "");
-        if (!resolvedUrl || !resolvedUrl.startsWith("https://")) continue;
-
-        const ua =
-          client === "IOS"
-            ? "com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)"
-            : client === "TV" || client === "TV_EMBEDDED"
-              ? "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version"
-              : WEB_UA;
-        const probeRange =
-          Number(fmt.content_length ?? 0) > 1_100_000 ? "bytes=1048576-1049087" : "bytes=0-511";
-        const probe = await fetch(resolvedUrl, {
-          headers: { Range: probeRange, "User-Agent": ua },
-          signal: AbortSignal.timeout(8_000),
-        });
-        if (probe.status !== 200 && probe.status !== 206) {
-          lastError = `${client}: upstream returned HTTP ${probe.status}`;
-          continue;
-        }
-        if (probe.body) await probe.body.cancel().catch(() => {});
-
-        const expMs = sd?.expires instanceof Date ? sd.expires.getTime() : Date.now() + 5 * 3600_000;
-        const entry: CachedStream = {
-          url: resolvedUrl,
-          mimeType: (fmt.mime_type || "audio/mp4").split(";")[0].trim() || "audio/mp4",
-          itag: Number(fmt.itag ?? 140),
-          contentLength: Number(fmt.content_length ?? -1),
-          bitrate: Number(fmt.bitrate ?? 0) || undefined,
-          expiresAtMs: expMs - 300_000,
-          clientUsed: oauthActive && (client === "TV" || client === "TV_EMBEDDED") ? `${client}_OAUTH` : client,
-          userAgent: ua,
-        };
-        state.activeClient = entry.clientUsed;
-        state.resolvedCount += 1;
-        state.streamCache.set(cacheKey, entry);
-        return entry;
-      }
+      const hit = await tryInnerTubeClient(yt, client);
+      if (hit) return hit;
     } catch (err) {
       lastError = `${client}: ${err instanceof Error ? err.message : String(err)}`;
     }
   }
 
-  if (oauthActive) {
+  // Tier 2B: Isolated TV OAuth2 fallback (never sends TV Bearer token to non-TV clients)
+  const oauthYt = await getOAuthInnertube(false);
+  if (oauthYt) {
     try {
-      const vision = await resolveViaVisionOS(videoId, quality, false);
-      if (vision) {
-        state.activeClient = vision.clientUsed;
-        state.clientVersion = "1.02";
-        state.resolvedCount += 1;
-        state.streamCache.set(cacheKey, vision);
-        return vision;
-      }
-    } catch {
-      // Fall through to yt-dlp
+      const hit = await tryInnerTubeClient(oauthYt, "TV", "TV_OAUTH");
+      if (hit) return hit;
+    } catch (err) {
+      lastError = `TV_OAUTH: ${err instanceof Error ? err.message : String(err)}`;
     }
   }
 
