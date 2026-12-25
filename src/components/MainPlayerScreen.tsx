@@ -496,11 +496,19 @@ export default function MainPlayerScreen({
                 type="button"
                 onClick={cycleRepeat}
                 aria-label={`Repeat mode: ${repeatMode.toLowerCase()}`}
-                className={`flex h-10 w-10 items-center justify-center rounded-full transition ${
-                  repeatMode !== "OFF" ? "bg-white/20 text-[var(--mf-tertiary)]" : "text-white/60 hover:text-white"
+                title={`Repeat: ${repeatMode === "OFF" ? "Off" : repeatMode === "ALL" ? "All Queue" : "This Song"}`}
+                className={`relative flex h-10 w-10 items-center justify-center rounded-full transition ${
+                  repeatMode !== "OFF"
+                    ? "bg-white/20 text-[var(--mf-tertiary)] ring-1 ring-[var(--mf-tertiary)]/50"
+                    : "text-white/60 hover:text-white"
                 }`}
               >
                 {repeatMode === "ONE" ? <Repeat1 className="h-4 w-4" /> : <Repeat className="h-4 w-4" />}
+                {repeatMode === "ALL" && (
+                  <span className="absolute -bottom-0.5 rounded-full bg-[var(--mf-tertiary)] px-1 text-[8px] leading-tight font-black text-black">
+                    ALL
+                  </span>
+                )}
               </button>
             </div>
           </div>

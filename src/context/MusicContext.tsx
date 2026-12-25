@@ -782,12 +782,22 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
         }
 
         setPlaybackStatus("PREPARING");
+        audio.loop = repeatRef.current === "ONE";
         audio.src = srcUrl;
         await audio.play();
         consecutiveErrorRef.current = 0;
         setIsPlaying(true);
         setPlaybackStatus("PLAYING");
         retryAttemptRef.current[track.songId] = 0;
+
+        // Pre-warm next track stream so screen-off / Recents queue transition is instant
+        const nextTrack = items[index + 1];
+        if (nextTrack && typeof window !== "undefined") {
+          const activeQuality = webControlRef.current.forceAudioQuality
+            ? webControlRef.current.audioQuality
+            : prefsRef.current.audioQuality;
+          void fetch(buildStreamUrl(nextTrack, activeQuality), { method: "HEAD" }).catch(() => {});
+        }
 
         // Upsert track + mark played once playback starts
         const now = Date.now();
@@ -924,18 +934,23 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     [currentIndex, persistQueueSnapshot, pushNotification],
   );
 
-  const skipNext = useCallback(async () => {
+  const skipNext = useCallback(async (fromEnded = false) => {
     const list = queueRef.current;
     const idx = indexRef.current;
     if (list.length === 0) return;
 
     const current = list[idx];
-    if (current && positionRef.current > 2000 && positionRef.current < durationRef.current * 0.8) {
+    if (!fromEnded && current && positionRef.current > 2000 && positionRef.current < durationRef.current * 0.8) {
       recordListeningEvent(current, "SKIP", positionRef.current, durationRef.current);
     }
 
-    if (repeatRef.current === "ONE") {
-      await loadAndPlayAtIndex(list, idx, 0);
+    if (fromEnded && repeatRef.current === "ONE") {
+      if (audioRef.current && audioRef.current.src) {
+        audioRef.current.currentTime = 0;
+        await audioRef.current.play().catch(() => loadAndPlayAtIndex(list, idx, 0));
+      } else {
+        await loadAndPlayAtIndex(list, idx, 0);
+      }
       return;
     }
 
@@ -1101,6 +1116,9 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     const next: RepeatMode = cur === "OFF" ? "ALL" : cur === "ALL" ? "ONE" : "OFF";
     repeatRef.current = next;
     setRepeatMode(next);
+    if (audioRef.current) {
+      audioRef.current.loop = next === "ONE";
+    }
     persistQueueSnapshot(queueRef.current, indexRef.current, shuffleRef.current, next, positionRef.current);
   }, [persistQueueSnapshot]);
 
@@ -1439,8 +1457,14 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     return () => window.clearTimeout(timer);
   }, [pushNotification, sleepRemainingSec]);
 
-  // MediaSession hardware / lockscreen controls
+  // MediaSession hardware / lockscreen controls & native Repeat-One loop sync
   const currentTrack = currentIndex >= 0 ? (queue[currentIndex] ?? null) : null;
+  useEffect(() => {
+    if (audioRef.current) {
+      audioRef.current.loop = repeatMode === "ONE";
+    }
+  }, [repeatMode]);
+
   useEffect(() => {
     if (typeof navigator === "undefined" || !("mediaSession" in navigator) || !currentTrack) return;
     navigator.mediaSession.metadata = new MediaMetadata({
@@ -1451,14 +1475,36 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
         ? [{ src: currentTrack.artworkUrl, sizes: "512x512", type: "image/jpeg" }]
         : [],
     });
+    navigator.mediaSession.playbackState = isPlaying ? "playing" : "paused";
     navigator.mediaSession.setActionHandler("play", () => void togglePlayPause());
     navigator.mediaSession.setActionHandler("pause", () => void togglePlayPause());
     navigator.mediaSession.setActionHandler("previoustrack", () => void skipPrevious());
-    navigator.mediaSession.setActionHandler("nexttrack", () => void skipNext());
+    navigator.mediaSession.setActionHandler("nexttrack", () => void skipNext(false));
     navigator.mediaSession.setActionHandler("seekto", (d) => {
       if (typeof d.seekTime === "number") seekTo(d.seekTime * 1000);
     });
-  }, [currentTrack, seekTo, skipNext, skipPrevious, togglePlayPause]);
+  }, [currentTrack, isPlaying, seekTo, skipNext, skipPrevious, togglePlayPause]);
+
+  useEffect(() => {
+    if (
+      typeof navigator === "undefined" ||
+      !("mediaSession" in navigator) ||
+      typeof navigator.mediaSession.setPositionState !== "function" ||
+      !currentTrack ||
+      durationMs <= 0
+    ) {
+      return;
+    }
+    try {
+      navigator.mediaSession.setPositionState({
+        duration: durationMs / 1000,
+        playbackRate: 1,
+        position: Math.min(durationMs / 1000, Math.max(0, positionMs / 1000)),
+      });
+    } catch {
+      // Ignore transient seek state mismatches
+    }
+  }, [currentTrack, durationMs, positionMs]);
 
   const refreshDiagnostics = useCallback(async () => {
     try {
@@ -1791,7 +1837,12 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
               } else if (data === 0) {
                 const cur = queueRef.current[indexRef.current];
                 if (cur) recordListeningEvent(cur, "COMPLETE", durationRef.current, durationRef.current);
-                void skipNext();
+                if (repeatRef.current === "ONE") {
+                  target.seekTo(0, true);
+                  target.playVideo();
+                } else {
+                  void skipNext(true);
+                }
               }
             },
             onError: () => {
@@ -1878,7 +1929,7 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
           if (cur) {
             recordListeningEvent(cur, "COMPLETE", durationRef.current, durationRef.current);
           }
-          void skipNext();
+          void skipNext(true);
         }}
         onError={() => {
           if (usingYtBridgeRef.current) return;

@@ -30,15 +30,10 @@ export default function MiniPlayer({ onExpand }: { onExpand: () => void }) {
   return (
     <div
       onClick={onExpand}
-      className="mf-glass-high fixed inset-x-3 bottom-[calc(5.5rem_+_var(--mf-safe-bottom))] z-30 cursor-pointer overflow-hidden rounded-2xl transition active:scale-[0.99] md:inset-x-auto md:right-6 md:bottom-5 md:left-[268px]"
-      style={{
-        boxShadow: isPlaying
-          ? "inset 0 1px 0 rgba(255,255,255,0.22), 0 18px 46px rgba(0,0,0,0.65), 0 0 28px rgba(124,108,255,0.26)"
-          : "inset 0 1px 0 rgba(255,255,255,0.16), 0 14px 36px rgba(0,0,0,0.55)",
-      }}
+      className="mf-glass-high mf-mini-player-shadow fixed inset-x-3 bottom-[calc(4.85rem_+_var(--mf-safe-bottom))] z-30 cursor-pointer overflow-hidden rounded-2xl transition active:scale-[0.99] md:inset-x-auto md:right-6 md:bottom-5 md:left-[268px]"
     >
       {/* Top hairline progress / loading bar */}
-      <div className="h-[2.5px] w-full overflow-hidden bg-white/10">
+      <div className="h-[2.5px] w-full overflow-hidden bg-[var(--mf-border)]">
         {isLoading ? (
           <div className="h-full w-1/2 animate-pulse rounded-full bg-gradient-to-r from-[var(--mf-accent)] via-[var(--mf-tertiary)] to-[var(--mf-accent)]" />
         ) : (
