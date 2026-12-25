@@ -138,10 +138,6 @@ declare global {
       ) => YtPlayerLike;
     };
     onYouTubeIframeAPIReady?: () => void;
-    InfinityNative?: {
-      isNativeApp?: () => boolean;
-      setPlaybackState?: (playing: boolean, title: string, artist: string) => void;
-    };
   }
 }
 
@@ -1502,17 +1498,6 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
   }, [repeatMode]);
 
   useEffect(() => {
-    if (typeof window !== "undefined") {
-      try {
-        window.InfinityNative?.setPlaybackState?.(
-          Boolean(isPlaying && currentTrack),
-          currentTrack?.title ?? "Infinity Stream",
-          currentTrack?.artist ?? "Music that feels",
-        );
-      } catch {
-        // Ignore bridge unavailability
-      }
-    }
     if (typeof navigator === "undefined" || !("mediaSession" in navigator) || !currentTrack) return;
     navigator.mediaSession.metadata = new MediaMetadata({
       title: currentTrack.title,

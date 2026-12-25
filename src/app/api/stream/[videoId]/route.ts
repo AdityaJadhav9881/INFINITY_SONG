@@ -46,6 +46,7 @@ async function proxyAudioRequest(req: NextRequest, videoId: string) {
     const hdrs: Record<string, string> = {
       "User-Agent": info.userAgent,
       Accept: "*/*",
+      ...(info.extraHeaders ?? {}),
     };
     if (rangeHeader) hdrs.Range = rangeHeader;
     const ac = new AbortController();

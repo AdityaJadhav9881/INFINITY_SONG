@@ -37,6 +37,7 @@ interface CachedStream {
   expiresAtMs: number;
   clientUsed: string;
   userAgent: string;
+  extraHeaders?: Record<string, string>;
 }
 
 interface EngineRuntimeState {
@@ -760,11 +761,16 @@ export async function resolveAudioStream(
 
   // Optional Tier 0: Self-hosted residential extractor relay (when configured)
   const relayBase = (process.env.INFINITY_EXTRACTOR_URL || "").trim().replace(/\/+$/, "");
+  const relaySecret = (process.env.INFINITY_EXTRACTOR_SECRET || "").trim();
   if (relayBase) {
     try {
       const relayUrl = `${relayBase}/api/stream/${encodeURIComponent(videoId)}?quality=${encodeURIComponent(quality)}`;
+      const relayHeaders: Record<string, string> = relaySecret
+        ? { "X-Relay-Secret": relaySecret }
+        : {};
       const probe = await fetch(relayUrl, {
         method: "HEAD",
+        headers: relayHeaders,
         signal: AbortSignal.timeout(6_000),
       });
       if (probe.ok) {
@@ -776,6 +782,7 @@ export async function resolveAudioStream(
           expiresAtMs: Date.now() + 3 * 3600_000,
           clientUsed: "RESIDENTIAL_RELAY",
           userAgent: WEB_UA,
+          ...(relaySecret ? { extraHeaders: { "X-Relay-Secret": relaySecret } } : {}),
         };
         state.activeClient = entry.clientUsed;
         state.resolvedCount += 1;
@@ -783,7 +790,7 @@ export async function resolveAudioStream(
         return entry;
       }
     } catch {
-      // Fall through to direct YouTube extractors
+      // Fall through cleanly if phone relay is offline
     }
   }
 

@@ -19,11 +19,7 @@ export default function InstallPrompt() {
   const [installing, setInstalling] = useState(false);
 
   if (typeof window !== "undefined") {
-    const isNative = Boolean(
-      (window as unknown as { InfinityNative?: { isNativeApp?: () => boolean } }).InfinityNative?.isNativeApp?.(),
-    );
     const isStandalone =
-      isNative ||
       window.matchMedia?.("(display-mode: standalone)").matches ||
       Boolean((navigator as Navigator & { standalone?: boolean }).standalone);
     if (isStandalone) return null;
