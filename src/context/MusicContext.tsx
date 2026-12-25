@@ -141,10 +141,29 @@ declare global {
   }
 }
 
+function parseDurationSec(durationText?: string, durationMs?: number): number | undefined {
+  if (durationText) {
+    const parts = durationText
+      .trim()
+      .split(":")
+      .map((n) => Number.parseInt(n, 10));
+    if (parts.every((n) => Number.isFinite(n) && n >= 0)) {
+      if (parts.length === 2) return parts[0] * 60 + parts[1];
+      if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+    }
+  }
+  if (durationMs && Number.isFinite(durationMs) && durationMs > 1000) {
+    return Math.round(durationMs / 1000);
+  }
+  return undefined;
+}
+
 function buildStreamUrl(track: Track, quality: AudioQuality): string {
   const qs = new URLSearchParams({ quality });
   if (track.title) qs.set("title", track.title);
   if (track.artist) qs.set("artist", track.artist);
+  const durSec = parseDurationSec(track.durationText, track.lastPlayedDurationMs);
+  if (durSec && durSec > 0) qs.set("duration", String(durSec));
   return `/api/stream/${encodeURIComponent(track.songId)}?${qs.toString()}`;
 }
 

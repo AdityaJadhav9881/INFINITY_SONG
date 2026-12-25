@@ -29,7 +29,15 @@ async function proxyAudioRequest(req: NextRequest, videoId: string) {
   const downloadName = req.nextUrl.searchParams.get("downloadName");
   const hintTitle = req.nextUrl.searchParams.get("title") || undefined;
   const hintArtist = req.nextUrl.searchParams.get("artist") || undefined;
-  const hints = hintTitle || hintArtist ? { title: hintTitle, artist: hintArtist } : undefined;
+  const hintDurationRaw = Number(req.nextUrl.searchParams.get("duration") || 0);
+  const hintDurationSec =
+    Number.isFinite(hintDurationRaw) && hintDurationRaw > 0
+      ? Math.round(hintDurationRaw)
+      : undefined;
+  const hints =
+    hintTitle || hintArtist || hintDurationSec
+      ? { title: hintTitle, artist: hintArtist, durationSec: hintDurationSec }
+      : undefined;
   const rangeHeader = req.headers.get("range");
 
   let streamInfo = await resolveAudioStream(videoId, quality, true, hints);
@@ -134,7 +142,15 @@ export async function HEAD(
       : requestedQuality;
     const hintTitle = req.nextUrl.searchParams.get("title") || undefined;
     const hintArtist = req.nextUrl.searchParams.get("artist") || undefined;
-    const hints = hintTitle || hintArtist ? { title: hintTitle, artist: hintArtist } : undefined;
+    const hintDurationRaw = Number(req.nextUrl.searchParams.get("duration") || 0);
+    const hintDurationSec =
+      Number.isFinite(hintDurationRaw) && hintDurationRaw > 0
+        ? Math.round(hintDurationRaw)
+        : undefined;
+    const hints =
+      hintTitle || hintArtist || hintDurationSec
+        ? { title: hintTitle, artist: hintArtist, durationSec: hintDurationSec }
+        : undefined;
     const streamInfo = await resolveAudioStream(videoId, quality, true, hints);
     const headers = new Headers();
     headers.set("Content-Type", streamInfo.mimeType);
