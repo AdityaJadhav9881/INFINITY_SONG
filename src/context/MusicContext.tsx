@@ -10,6 +10,7 @@ import React, {
   useState,
 } from "react";
 import type { User } from "firebase/auth";
+import { createWebAudioGraph, type WebAudioGraph } from "@/lib/audioEffects";
 import {
   DEFAULT_PREFERENCES,
   dbStore,
@@ -300,6 +301,7 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
   const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const graphRef = useRef<WebAudioGraph | null>(null);
   const activeObjectUrlRef = useRef<string | null>(null);
   const ytHostRef = useRef<HTMLDivElement | null>(null);
   const ytPlayerRef = useRef<YtPlayerLike | null>(null);
@@ -337,6 +339,19 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     prefsRef.current = preferences;
+    const needsEq =
+      preferences.equalizerPreset !== "NORMAL" || preferences.volumeNormalization;
+    if (needsEq && audioRef.current && !graphRef.current) {
+      try {
+        graphRef.current = createWebAudioGraph(audioRef.current);
+      } catch {
+        // Fallback cleanly to native <audio> if WebAudio is blocked
+      }
+    }
+    if (graphRef.current) {
+      graphRef.current.applyEq(preferences.equalizerPreset, preferences.customEqGains);
+      graphRef.current.applyVolumeNorm(preferences.volumeNormalization);
+    }
     if (typeof document === "undefined") return;
     const applyTheme = () => {
       const wantsLight =
@@ -681,11 +696,29 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
   const ensureAudioGraph = useCallback(() => {
     const audio = audioRef.current;
     if (!audio) return;
-    // Play natively via browser/OS hardware audio offload with zero WebAudio
-    // gain boost or compressor distortion when running in the background.
     audio.preservesPitch = true;
     audio.playbackRate = 1;
     audio.volume = 1;
+
+    const eqEnabled =
+      webControlRef.current.featureFlags.find((f) => f.key === "equalizer")?.enabled !== false;
+    const needsProcessing =
+      eqEnabled &&
+      (prefsRef.current.equalizerPreset !== "NORMAL" || prefsRef.current.volumeNormalization);
+
+    if (needsProcessing && !graphRef.current) {
+      try {
+        const graph = createWebAudioGraph(audio);
+        if (graph) {
+          graph.applyEq(prefsRef.current.equalizerPreset, prefsRef.current.customEqGains);
+          graph.applyVolumeNorm(prefsRef.current.volumeNormalization);
+          graphRef.current = graph;
+        }
+      } catch {
+        // Non-blocking: native HTML5 audio plays cleanly without WebAudio
+      }
+    }
+    void graphRef.current?.resumeIfSuspended();
   }, []);
 
   const stopYtBridge = useCallback(() => {

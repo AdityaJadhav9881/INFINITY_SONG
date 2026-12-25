@@ -426,211 +426,22 @@ async function resolveViaYtDlp(
   }
 }
 
-function cleanMusicQueryPart(raw: string): string {
-  return raw
-    .replace(/\([^)]*(official|video|audio|lyric|full\s*song|hd|4k|from\s*")[^)]*\)/gi, " ")
-    .replace(/\[[^\]]*\]/g, " ")
-    .replace(/\|.*$/g, " ")
-    .replace(/\b(feat\.?|ft\.?|official|video|audio|lyrics|full song|mv)\b/gi, " ")
-    .replace(/[^\p{L}\p{N}\s]/gu, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-async function fetchOEmbedMeta(videoId: string): Promise<{ title: string; artist: string } | null> {
-  try {
-    const res = await fetch(
-      `https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`)}&format=json`,
-      { headers: { "User-Agent": WEB_UA }, signal: AbortSignal.timeout(4_500) },
-    );
-    if (!res.ok) return null;
-    const data = (await res.json()) as { title?: string; author_name?: string };
-    return {
-      title: (data.title || "").trim(),
-      artist: (data.author_name || "").replace(/\s*-\s*Topic$/i, "").trim(),
-    };
-  } catch {
-    return null;
-  }
-}
-
-function decodeBasicEntities(s: string): string {
-  return s
-    .replace(/&amp;/g, "&")
-    .replace(/&quot;/g, '"')
-    .replace(/&#039;/g, "'")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">");
-}
-
 /**
- * Tier 2 Cloud/Vercel-Resilient 320kbps AAC CDN Resolver:
- * Uses track metadata (or YouTube oEmbed) to match & resolve direct `audio/mp4` streams
- * from `aac.saavncdn.com`, bypassing AWS/Vercel datacenter IP bot blocks on YouTube.
- */
-async function resolveViaDirectAacCdn(
-  videoId: string,
-  quality: AudioQuality,
-  hints?: { title?: string; artist?: string },
-): Promise<CachedStream | null> {
-  let rawTitle = (hints?.title || "").trim();
-  let rawArtist = (hints?.artist || "").trim();
-
-  if (!rawTitle) {
-    const oem = await fetchOEmbedMeta(videoId);
-    if (!oem?.title) return null;
-    rawTitle = oem.title;
-    if (!rawArtist) rawArtist = oem.artist;
-  }
-
-  const cleanTitle = cleanMusicQueryPart(rawTitle);
-  const cleanArtist = cleanMusicQueryPart(rawArtist);
-  if (!cleanTitle) return null;
-
-  const queries = [
-    cleanArtist ? `${cleanTitle} ${cleanArtist.split(" ").slice(0, 2).join(" ")}` : cleanTitle,
-    cleanTitle,
-  ];
-
-  const titleWords = cleanTitle
-    .toLowerCase()
-    .split(/\s+/)
-    .filter((w) => w.length >= 2);
-  const artistWords = cleanArtist
-    .toLowerCase()
-    .split(/\s+/)
-    .filter((w) => w.length >= 2);
-
-  let bestEnc: string | null = null;
-  for (const q of queries) {
-    try {
-      const searchUrl = `https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=web6dot0&n=6&q=${encodeURIComponent(q)}`;
-      const res = await fetch(searchUrl, {
-        headers: { "User-Agent": WEB_UA },
-        signal: AbortSignal.timeout(5_500),
-      });
-      if (!res.ok) continue;
-      const json = (await res.json()) as {
-        results?: Array<{
-          title?: string;
-          subtitle?: string;
-          more_info?: {
-            encrypted_media_url?: string;
-            artistMap?: { primary_artists?: Array<{ name?: string }> };
-          };
-        }>;
-      };
-      const candidates = json.results ?? [];
-      let bestScore = -1;
-      for (const item of candidates) {
-        const enc = item.more_info?.encrypted_media_url;
-        if (!enc) continue;
-        const candTitle = cleanMusicQueryPart(decodeBasicEntities(item.title || "")).toLowerCase();
-        if (!candTitle) continue;
-        const candWords = candTitle.split(/\s+/).filter((w) => w.length >= 2);
-        const candSub = decodeBasicEntities(item.subtitle || "").toLowerCase();
-        const candArtists = (item.more_info?.artistMap?.primary_artists ?? [])
-          .map((a) => (a.name || "").toLowerCase())
-          .join(" ");
-
-        const titleHits = titleWords.filter((w) => candWords.includes(w) || candTitle.includes(w)).length;
-        const titleRatio = titleWords.length > 0 ? titleHits / titleWords.length : 0;
-        const candRatio = candWords.length > 0 ? titleHits / candWords.length : 0;
-        const exactTitleMatch = candTitle === cleanTitle.toLowerCase();
-
-        // Reject weak partial overlaps so lookalike songs never hijack the requested track
-        if (!exactTitleMatch && (titleRatio < 0.75 || candRatio < 0.6)) continue;
-
-        const artistHits = artistWords.filter(
-          (w) => candSub.includes(w) || candArtists.includes(w),
-        ).length;
-        // If we know the artist, require an artist match unless the song title is multi-word exact
-        if (artistWords.length > 0 && artistHits === 0 && !(exactTitleMatch && titleWords.length >= 3)) {
-          continue;
-        }
-
-        const variantRegex = /\b(remix|lofi|slowed|reverb|cover|karaoke|instrumental|mashup|version)\b/i;
-        if (variantRegex.test(candTitle) !== variantRegex.test(rawTitle)) {
-          continue;
-        }
-
-        const exactBoost = exactTitleMatch ? 12 : 4;
-        const score = titleHits * 3 + exactBoost + artistHits * 4;
-        if (score > bestScore) {
-          bestScore = score;
-          bestEnc = enc;
-        }
-      }
-      if (bestEnc && bestScore >= 12) break;
-      bestEnc = null;
-    } catch {
-      // Try next query variant
-    }
-  }
-
-  if (!bestEnc) return null;
-
-  const bitrate = quality === "Low" ? "96" : quality === "Lossless" ? "320" : "160";
-  const authRes = await fetch(
-    `https://www.jiosaavn.com/api.php?__call=song.generateAuthToken&url=${encodeURIComponent(bestEnc)}&bitrate=${quality === "Low" ? "96" : "320"}&api_version=4&_format=json&ctx=web6dot0&_marker=0`,
-    { headers: { "User-Agent": WEB_UA }, signal: AbortSignal.timeout(5_500) },
-  );
-  if (!authRes.ok) return null;
-  const authJson = (await authRes.json()) as { auth_url?: string };
-  if (!authJson.auth_url) return null;
-
-  const parsedAuth = new URL(authJson.auth_url);
-  const directPath = parsedAuth.pathname.replace(/_\d+\.mp4$/, `_${bitrate}.mp4`);
-  let directAacUrl = `https://aac.saavncdn.com${directPath}`;
-  let probe = await fetch(directAacUrl, {
-    headers: { Range: "bytes=0-511", "User-Agent": WEB_UA },
-    signal: AbortSignal.timeout(5_500),
-  });
-  let ct = (probe.headers.get("content-type") || "").toLowerCase();
-  if ((probe.status !== 200 && probe.status !== 206) || ct.includes("text/html")) {
-    if (probe.body) await probe.body.cancel().catch(() => {});
-    if (directPath !== parsedAuth.pathname) {
-      directAacUrl = `https://aac.saavncdn.com${parsedAuth.pathname}`;
-      probe = await fetch(directAacUrl, {
-        headers: { Range: "bytes=0-511", "User-Agent": WEB_UA },
-        signal: AbortSignal.timeout(5_500),
-      });
-      ct = (probe.headers.get("content-type") || "").toLowerCase();
-    }
-  }
-  if ((probe.status !== 200 && probe.status !== 206) || ct.includes("text/html")) {
-    return null;
-  }
-  const cr = probe.headers.get("content-range") || "";
-  const clMatch = /\/(\d+)$/.exec(cr);
-  const totalLen = clMatch ? Number.parseInt(clMatch[1], 10) : -1;
-  if (probe.body) await probe.body.cancel().catch(() => {});
-
-  return {
-    url: directAacUrl,
-    mimeType: "audio/mp4",
-    itag: quality === "Lossless" ? 320 : quality === "Low" ? 96 : 160,
-    contentLength: Number.isFinite(totalLen) ? totalLen : -1,
-    bitrate: Number(bitrate) * 1000,
-    expiresAtMs: Date.now() + 4 * 3600_000,
-    clientUsed: `DIRECT_AAC_${bitrate}K`,
-    userAgent: WEB_UA,
-  };
-}
-
-/**
- * Multi-client anti-bot stream resolver prioritizing exact `videoId` audio first:
+ * 100% YouTube-only multi-client anti-bot stream resolver:
  *  - Tier 1: VISIONOS pure-Node direct stream (exact `videoId`)
- *  - Tier 2: InnerTube multi-client rotation (`IOS`, `YTMUSIC_ANDROID`, `TV`, `WEB_EMBEDDED`, `YTMUSIC`, `WEB`)
+ *  - Tier 2: InnerTube multi-client rotation (`IOS`, `ANDROID_VR`, `YTMUSIC_ANDROID`, `TV`, `WEB_EMBEDDED`, `YTMUSIC`, `WEB`)
  *  - Tier 3: Local `yt-dlp` fallback (when Python yt-dlp is available)
- *  - Tier 4: Strict-verified Direct AAC CDN (only if ALL exact-ID YouTube tiers fail AND title+artist strongly match)
+ *
+ * External/third-party metadata search matching is intentionally disabled so
+ * every `videoId` always plays the exact matching YouTube track.
  */
 export async function resolveAudioStream(
   rawVideoId: string,
   quality: AudioQuality = "High",
   allowSelfHeal = true,
-  hints?: { title?: string; artist?: string },
+  _hints?: { title?: string; artist?: string },
 ): Promise<CachedStream> {
+  void _hints;
   const videoId = normalizeVideoId(rawVideoId);
   if (!videoId) throw new Error("Invalid videoId");
 
@@ -656,7 +467,15 @@ export async function resolveAudioStream(
 
   // Tier 2: InnerTube multi-client rotation (exact videoId)
   const yt = await getInnertube(false);
-  const clientsToTry = ["IOS", "YTMUSIC_ANDROID", "TV", "WEB_EMBEDDED", "YTMUSIC", "WEB"] as const;
+  const clientsToTry = [
+    "IOS",
+    "ANDROID_VR",
+    "YTMUSIC_ANDROID",
+    "TV",
+    "WEB_EMBEDDED",
+    "YTMUSIC",
+    "WEB",
+  ] as const;
   let lastError = "No playable audio formats returned";
 
   for (const client of clientsToTry) {
@@ -748,25 +567,12 @@ export async function resolveAudioStream(
     return ytDlpEntry;
   }
 
-  // Tier 4: Strict-verified Direct AAC CDN fallback (only when YouTube IPs are blocked and title+artist match)
-  try {
-    const aacStream = await resolveViaDirectAacCdn(videoId, quality, hints);
-    if (aacStream) {
-      state.activeClient = aacStream.clientUsed;
-      state.resolvedCount += 1;
-      state.streamCache.set(cacheKey, aacStream);
-      return aacStream;
-    }
-  } catch {
-    // Proceed to self-heal retry
-  }
-
   if (allowSelfHeal) {
     const cooldownElapsed = !state.lastSelfHealAt || Date.now() - state.lastSelfHealAt > 60_000;
     if (cooldownElapsed) {
       state.botHealTriggeredCount += 1;
       await runSelfHealFromYtRepo("Auto anti-bot self-heal").catch(() => {});
-      return resolveAudioStream(videoId, quality, false, hints);
+      return resolveAudioStream(videoId, quality, false);
     }
   }
 

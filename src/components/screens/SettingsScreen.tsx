@@ -19,8 +19,15 @@ import {
   Upload,
 } from "lucide-react";
 import { useMusic } from "@/context/MusicContext";
+import {
+  EQ_BAND_LABELS,
+  EQ_PRESETS,
+  computePreampHeadroomDb,
+  resolveEqGains,
+  type EqGainsTuple,
+} from "@/lib/audioEffects";
 import { saveCustomFirebaseConfig } from "@/lib/firebaseSync";
-import type { AudioQuality, ThemeMode } from "@/lib/types";
+import type { AudioQuality, EqualizerPresetName, ThemeMode } from "@/lib/types";
 
 const LANGUAGES = ["English", "Hindi", "Marathi", "Punjabi", "Tamil", "Telugu", "Spanish", "Korean", "Japanese"];
 
@@ -271,16 +278,141 @@ export default function SettingsScreen({ onBack }: { onBack?: () => void }) {
             </select>
           </div>
 
-          <div className="flex items-center justify-between gap-3 rounded-2xl bg-white/5 px-3.5 py-2.5">
-            <div>
-              <p className="text-xs font-bold">Hardware Offload Audio Pipeline</p>
-              <p className="text-[11px] text-[var(--mf-text-secondary)]">
-                Bit-exact native output with zero background crackle or distortion
-              </p>
+          <div className="space-y-3 rounded-2xl bg-white/5 p-3.5">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <p className="text-xs font-bold">5-Band Studio Equalizer</p>
+                <p className="text-[11px] text-[var(--mf-text-secondary)]">
+                  {!isFeatureEnabled("equalizer")
+                    ? "Equalizer disabled by Infinity Master"
+                    : "Anti-clipping auto-preamp + playback buffer (zero background distortion)"}
+                </p>
+              </div>
+              {(() => {
+                const activeGains = resolveEqGains(
+                  preferences.equalizerPreset,
+                  preferences.customEqGains,
+                );
+                const preampDb = computePreampHeadroomDb(activeGains);
+                return (
+                  <span className="w-fit shrink-0 rounded-full bg-[var(--mf-accent)]/15 px-3 py-1 text-[10px] font-bold text-[var(--mf-accent)]">
+                    {preampDb < 0
+                      ? `Auto-Preamp ${preampDb.toFixed(1)} dB · Clean`
+                      : "Hardware Offload · Flat"}
+                  </span>
+                );
+              })()}
             </div>
-            <span className="shrink-0 rounded-full bg-emerald-500/20 px-3 py-1 text-[11px] font-bold text-emerald-400">
-              ACTIVE
-            </span>
+
+            {/* Preset Selector Pills */}
+            <div className="flex flex-wrap gap-1.5">
+              {(Object.keys(EQ_PRESETS) as EqualizerPresetName[]).map((key) => {
+                const selected = preferences.equalizerPreset === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    disabled={!isFeatureEnabled("equalizer")}
+                    onClick={() => {
+                      const presetGains =
+                        key === "CUSTOM"
+                          ? resolveEqGains("CUSTOM", preferences.customEqGains)
+                          : EQ_PRESETS[key].gains;
+                      void updatePreferences({
+                        equalizerPreset: key,
+                        ...(key === "CUSTOM" ? { customEqGains: presetGains } : {}),
+                      });
+                    }}
+                    className={`rounded-xl px-3 py-1.5 text-[11px] font-bold transition disabled:opacity-50 ${
+                      selected
+                        ? "bg-[var(--mf-accent)] text-white shadow-sm"
+                        : "bg-white/8 text-[var(--mf-text-secondary)] hover:bg-white/15 hover:text-[var(--mf-text)]"
+                    }`}
+                  >
+                    {EQ_PRESETS[key].label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* 5-Band Sliders (-8 dB to +8 dB) */}
+            {(() => {
+              const activeGains = resolveEqGains(
+                preferences.equalizerPreset,
+                preferences.customEqGains,
+              );
+              return (
+                <div className="space-y-2.5 pt-1">
+                  {EQ_BAND_LABELS.map((bandLabel, idx) => {
+                    const val = activeGains[idx];
+                    return (
+                      <div key={bandLabel} className="grid grid-cols-[56px_1fr_52px] items-center gap-3">
+                        <span className="text-[11px] font-semibold text-[var(--mf-text-secondary)]">
+                          {bandLabel}
+                        </span>
+                        <input
+                          type="range"
+                          min={-8}
+                          max={8}
+                          step={0.5}
+                          disabled={!isFeatureEnabled("equalizer")}
+                          aria-label={`${bandLabel} equalizer band`}
+                          value={val}
+                          onChange={(e) => {
+                            const nextGains = [...activeGains] as EqGainsTuple;
+                            nextGains[idx] = Number(e.target.value);
+                            void updatePreferences({
+                              equalizerPreset: "CUSTOM",
+                              customEqGains: nextGains,
+                            });
+                          }}
+                          className="h-1.5 w-full cursor-pointer accent-[var(--mf-accent)] disabled:opacity-50"
+                        />
+                        <span className="text-right font-mono text-[11px] font-bold text-[var(--mf-text)]">
+                          {val > 0 ? `+${val}` : val} dB
+                        </span>
+                      </div>
+                    );
+                  })}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void updatePreferences({
+                          volumeNormalization: !preferences.volumeNormalization,
+                        })
+                      }
+                      className="inline-flex items-center gap-2 rounded-xl border border-[var(--mf-border)] px-3 py-1.5 text-[11px] font-bold hover:bg-white/10"
+                    >
+                      <span>Gentle Leveling:</span>
+                      <span
+                        className={
+                          preferences.volumeNormalization
+                            ? "text-emerald-400"
+                            : "text-[var(--mf-text-tertiary)]"
+                        }
+                      >
+                        {preferences.volumeNormalization ? "ON" : "OFF"}
+                      </span>
+                    </button>
+                    {preferences.equalizerPreset !== "NORMAL" && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void updatePreferences({
+                            equalizerPreset: "NORMAL",
+                            customEqGains: [0, 0, 0, 0, 0],
+                          })
+                        }
+                        className="rounded-xl border border-[var(--mf-border)] px-3 py-1.5 text-[11px] font-bold text-[var(--mf-text-secondary)] hover:bg-white/10"
+                      >
+                        Reset Flat
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
 
           <button

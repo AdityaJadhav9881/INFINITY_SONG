@@ -23,10 +23,12 @@ export type RepeatMode = "OFF" | "ALL" | "ONE";
 export type EqualizerPresetName =
   | "NORMAL"
   | "BASS_BOOST"
+  | "DEEP_BASS"
   | "VOCAL"
   | "ROCK"
   | "ELECTRONIC"
-  | "TREBLE_BOOST";
+  | "TREBLE_BOOST"
+  | "CUSTOM";
 
 export type AudioQuality = "Low" | "Medium" | "High" | "Lossless";
 
@@ -149,6 +151,7 @@ export interface UserPreferences {
   skipSilence: boolean;
   volumeNormalization: boolean;
   equalizerPreset: EqualizerPresetName;
+  customEqGains?: [number, number, number, number, number];
   audioQuality: AudioQuality;
   autoDownloadLiked: boolean;
   userName: string;
