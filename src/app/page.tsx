@@ -63,7 +63,12 @@ export default function InfinityStreamPage() {
         onSelectTab={(tab) => navigateTo(tab)}
       />
 
-      <div className="relative z-10 md:pl-[268px]">
+      {/* NOTE: intentionally NO z-index here. A `z-10` on this wrapper would
+          create a stacking context, trapping every `z-50` modal rendered inside
+          a screen below the fixed nav/mini-player (both z-30). Positioned
+          descendants now compete in the root stacking context, so in-screen
+          modals correctly paint above the chrome. */}
+      <div className="relative md:pl-[268px]">
         <main className="mx-auto max-w-7xl px-4 pt-4 sm:px-6 md:pt-5">
         {activeTab === "home" && (
           <HomeScreen

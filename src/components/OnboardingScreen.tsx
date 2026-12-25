@@ -36,7 +36,7 @@ const LANGUAGES = [
 ];
 
 export default function OnboardingScreen() {
-  const { preferences, updatePreferences } = useMusic();
+  const { preferences, updatePreferences, pushNotification } = useMusic();
   const [step, setStep] = useState(0);
   const [name, setName] = useState(preferences.userName || "");
   const [hear, setHear] = useState(preferences.howDidYouHear || "");
@@ -58,19 +58,27 @@ export default function OnboardingScreen() {
   };
 
   const finishOnboarding = async () => {
-    await updatePreferences({
-      userName: name.trim() || "Listener",
-      howDidYouHear: hear.trim() || "Direct",
-      skipSilence,
-      volumeNormalization: volNorm,
-      autoDownloadLiked: autoDl,
-      searchLanguages: langs,
-      onboardingDone: true,
-    });
+    try {
+      await updatePreferences({
+        userName: name.trim() || "Listener",
+        howDidYouHear: hear.trim() || "Direct",
+        skipSilence,
+        volumeNormalization: volNorm,
+        autoDownloadLiked: autoDl,
+        searchLanguages: langs,
+        onboardingDone: true,
+      });
+    } catch (err) {
+      pushNotification(
+        "Save Preferences Failed",
+        err instanceof Error ? err.message : "Could not save onboarding settings.",
+        "ERROR",
+      );
+    }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-[#09090b] px-4 py-8">
+    <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-[var(--mf-bg)] px-4 py-8">
       <div className="mf-aura-backdrop" />
       <div className="mf-glass relative z-10 w-full max-w-lg rounded-3xl p-6 shadow-2xl sm:p-8">
         <div className="mb-6 flex items-center justify-between">

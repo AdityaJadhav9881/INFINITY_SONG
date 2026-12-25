@@ -220,8 +220,8 @@ export default function HomeScreen({
   return (
     <div className="space-y-7 pb-44">
       {/* Hero Header */}
-      <header className="flex items-start justify-between gap-3 pt-2">
-        <div>
+      <header className="flex flex-wrap items-start justify-between gap-3 pt-2">
+        <div className="min-w-[10rem] grow">
           <p className="text-[11px] font-bold tracking-widest text-[var(--mf-accent)] uppercase">
             Infinity Stream · Music that feels
           </p>
@@ -265,6 +265,7 @@ export default function HomeScreen({
             onClick={() => setShowNotifs(true)}
             className="mf-glass relative flex h-10 w-10 items-center justify-center rounded-full text-[var(--mf-text-secondary)] transition hover:text-[var(--mf-text)]"
             title="Notifications"
+            aria-label="Notifications"
           >
             <Bell className="h-4 w-4" />
             {notifications.length > 0 && (
@@ -363,7 +364,15 @@ export default function HomeScreen({
               return (
                 <div
                   key={track.songId}
+                  role="button"
+                  tabIndex={0}
                   onClick={() => void playTrack(track)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      void playTrack(track);
+                    }
+                  }}
                   className={`mf-glass flex cursor-pointer items-center gap-3 rounded-2xl p-3 transition hover:bg-white/10 ${
                     active ? "ring-1 ring-[var(--mf-accent)]/50" : ""
                   }`}
@@ -387,6 +396,7 @@ export default function HomeScreen({
                   <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
                     <button
                       type="button"
+                      aria-label={`More options for ${track.title}`}
                       onClick={() => onOpenContextMenu(track)}
                       className="rounded-full p-1.5 text-[var(--mf-text-secondary)] hover:bg-white/10"
                     >
@@ -394,6 +404,7 @@ export default function HomeScreen({
                     </button>
                     <button
                       type="button"
+                      aria-label={`Play ${track.title}`}
                       onClick={() => void playTrack(track)}
                       className="flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-[var(--mf-accent)]"
                     >
@@ -463,7 +474,15 @@ export default function HomeScreen({
             {recentlyPlayed.slice(0, 10).map((track) => (
               <div
                 key={track.songId}
+                role="button"
+                tabIndex={0}
                 onClick={() => void playTrack(track)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    void playTrack(track);
+                  }
+                }}
                 className="mf-glass w-32 shrink-0 cursor-pointer rounded-2xl p-2 transition hover:bg-white/10"
               >
                 {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -500,7 +519,15 @@ export default function HomeScreen({
               {plTracks.slice(0, 10).map((track, idx) => (
                 <div
                   key={track.songId}
+                  role="button"
+                  tabIndex={0}
                   onClick={() => void playQueue(plTracks, idx)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      void playQueue(plTracks, idx);
+                    }
+                  }}
                   className="mf-glass w-32 shrink-0 cursor-pointer rounded-2xl p-2 transition hover:bg-white/10"
                 >
                   {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -559,7 +586,15 @@ export default function HomeScreen({
               return (
                 <div
                   key={item.videoId}
+                  role="button"
+                  tabIndex={0}
                   onClick={() => void playTrack(item)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      void playTrack(item);
+                    }
+                  }}
                   className={`group mf-glass mf-glass-hover flex cursor-pointer items-center gap-3 rounded-2xl p-2.5 ${
                     active ? "ring-1 ring-[var(--mf-accent)]/60" : ""
                   }`}
@@ -590,6 +625,7 @@ export default function HomeScreen({
                   </div>
                   <button
                     type="button"
+                    aria-label={`More options for ${item.title}`}
                     onClick={(e) => {
                       e.stopPropagation();
                       onOpenContextMenu(item);
@@ -629,6 +665,7 @@ export default function HomeScreen({
                 )}
                 <button
                   type="button"
+                  aria-label="Close notifications"
                   onClick={() => setShowNotifs(false)}
                   className="rounded-full p-1 hover:bg-white/10"
                 >

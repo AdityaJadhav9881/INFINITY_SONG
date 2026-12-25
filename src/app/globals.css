@@ -49,6 +49,27 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
+:root {
+  /* Resolves to the iOS home-indicator inset inside an installed PWA, 0 elsewhere. */
+  --mf-safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+@media (max-width: 640px) {
+  /* iOS Safari zooms the whole viewport when a focused control is under 16px,
+     which visibly breaks the layout of installed PWAs. */
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mf-aura-backdrop {
+    animation: none;
+  }
+}
+
 @keyframes mfAuraBreath {
   0%,
   100% {
@@ -113,6 +134,31 @@ body {
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.22),
     0 16px 36px -12px rgba(124, 108, 255, 0.28);
+}
+
+/* Light theme polarity for translucent glass surfaces outside always-dark artwork overlays */
+[data-theme="light"] :is(.bg-white\/5, .bg-white\/8):not(.mf-always-dark *) {
+  background-color: rgba(15, 23, 42, 0.045);
+}
+[data-theme="light"] :is(.bg-white\/10, .bg-white\/15):not(.mf-always-dark *) {
+  background-color: rgba(15, 23, 42, 0.08);
+}
+[data-theme="light"] .hover\:bg-white\/10:not(.mf-always-dark *):hover,
+[data-theme="light"] .hover\:bg-white\/8:not(.mf-always-dark *):hover {
+  background-color: rgba(15, 23, 42, 0.085);
+}
+[data-theme="light"] :is(.border-white\/10, .border-white\/15, .border-white\/20):not(.mf-always-dark *) {
+  border-color: rgba(15, 23, 42, 0.12);
+}
+[data-theme="light"] .bg-black\/30:not(.mf-always-dark *) {
+  background-color: rgba(15, 23, 42, 0.055);
+}
+[data-theme="light"] .mf-aura-backdrop {
+  background:
+    radial-gradient(64vw 48vh at 22% -4%, rgba(91, 76, 232, 0.14), transparent 68%),
+    radial-gradient(52vw 44vh at 86% 12%, rgba(2, 132, 199, 0.11), transparent 66%),
+    radial-gradient(48vw 46vh at 6% 72%, rgba(168, 85, 247, 0.09), transparent 70%),
+    radial-gradient(58vw 40vh at 75% 102%, rgba(217, 119, 6, 0.09), transparent 72%);
 }
 
 /* Custom sleek scrollbars */

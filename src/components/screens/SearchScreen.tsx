@@ -45,6 +45,7 @@ export default function SearchScreen({
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [searchedQuery, setSearchedQuery] = useState("");
   const [error, setError] = useState<string | null>(null);
 
   const [artistView, setArtistView] = useState<ArtistPageData | null>(null);
@@ -67,8 +68,10 @@ export default function SearchScreen({
       const d = (await r.json()) as { ok?: boolean; results?: SearchResultItem[]; error?: string };
       if (!r.ok) throw new Error(d.error || "Search failed");
       setResults(d.results ?? []);
+      setSearchedQuery(clean);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Search failed");
+      setSearchedQuery(clean);
     } finally {
       setLoading(false);
     }
@@ -76,6 +79,7 @@ export default function SearchScreen({
 
   const openBrowsePage = async (browseId: string, kind: "artist" | "album") => {
     setBrowseLoading(true);
+    setError(null);
     try {
       const r = await fetch(
         `/api/yt/browse?browseId=${encodeURIComponent(browseId)}&kind=${kind}`,
@@ -84,7 +88,9 @@ export default function SearchScreen({
         ok?: boolean;
         artist?: ArtistPageData;
         album?: AlbumPageData;
+        error?: string;
       };
+      if (!r.ok) throw new Error(d.error || "Failed to load page");
       if (d.artist) {
         setAlbumView(null);
         setArtistView(d.artist);
@@ -92,6 +98,8 @@ export default function SearchScreen({
         setArtistView(null);
         setAlbumView(d.album);
       }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not load details");
     } finally {
       setBrowseLoading(false);
     }
@@ -177,7 +185,15 @@ export default function SearchScreen({
             {artistView.songs.map((s) => (
               <div
                 key={s.videoId}
+                role="button"
+                tabIndex={0}
                 onClick={() => void playTrack(s)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    void playTrack(s);
+                  }
+                }}
                 className="mf-glass flex cursor-pointer items-center gap-3 rounded-2xl p-2.5 transition hover:bg-white/10"
               >
                 {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -192,6 +208,7 @@ export default function SearchScreen({
                 </div>
                 <button
                   type="button"
+                  aria-label={`More options for ${s.title}`}
                   onClick={(e) => {
                     e.stopPropagation();
                     onOpenContextMenu(s);
@@ -273,7 +290,15 @@ export default function SearchScreen({
           {albumView.tracks.map((tr, i) => (
             <div
               key={`${tr.videoId}_${i}`}
+              role="button"
+              tabIndex={0}
               onClick={() => void playQueue(albumView.tracks, i)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  void playQueue(albumView.tracks, i);
+                }
+              }}
               className="mf-glass flex cursor-pointer items-center gap-3 rounded-2xl p-2.5 transition hover:bg-white/10"
             >
               <span className="w-6 text-center text-xs font-bold text-[var(--mf-text-tertiary)]">
@@ -285,6 +310,7 @@ export default function SearchScreen({
               </div>
               <button
                 type="button"
+                aria-label={`More options for ${tr.title}`}
                 onClick={(e) => {
                   e.stopPropagation();
                   onOpenContextMenu(tr);
@@ -318,8 +344,10 @@ export default function SearchScreen({
             value={query}
             onFocus={() => setShowSuggestions(true)}
             onChange={(e) => {
-              setQuery(e.target.value);
+              const nextVal = e.target.value;
+              setQuery(nextVal);
               setShowSuggestions(true);
+              if (!nextVal.trim()) setSearchedQuery("");
             }}
             placeholder="Songs, artists, albums, or moods…"
             className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-[var(--mf-text-tertiary)]"
@@ -330,8 +358,10 @@ export default function SearchScreen({
             query && (
               <button
                 type="button"
+                aria-label="Clear search"
                 onClick={() => {
                   setQuery("");
+                  setSearchedQuery("");
                   setResults([]);
                   setSuggestions([]);
                 }}
@@ -395,16 +425,25 @@ export default function SearchScreen({
         <div className="space-y-2">
           {results.map((item, idx) => {
             const active = currentTrack?.songId === item.videoId;
+            const activateItem = () => {
+              if (item.kind === "artist" && item.browseId) {
+                void openBrowsePage(item.browseId, "artist");
+              } else if (item.kind === "album" && item.browseId) {
+                void openBrowsePage(item.browseId, "album");
+              } else {
+                void playTrack(item);
+              }
+            };
             return (
               <div
                 key={`${item.videoId}_${idx}`}
-                onClick={() => {
-                  if (item.kind === "artist" && item.browseId) {
-                    void openBrowsePage(item.browseId, "artist");
-                  } else if (item.kind === "album" && item.browseId) {
-                    void openBrowsePage(item.browseId, "album");
-                  } else {
-                    void playTrack(item);
+                role="button"
+                tabIndex={0}
+                onClick={activateItem}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    activateItem();
                   }
                 }}
                 className={`mf-glass flex cursor-pointer items-center gap-3 rounded-2xl p-2.5 transition hover:bg-white/10 ${
@@ -429,6 +468,7 @@ export default function SearchScreen({
                 {item.kind === "song" && (
                   <button
                     type="button"
+                    aria-label={`More options for ${item.title}`}
                     onClick={(e) => {
                       e.stopPropagation();
                       onOpenContextMenu(item);
@@ -441,6 +481,24 @@ export default function SearchScreen({
               </div>
             );
           })}
+        </div>
+      ) : searchedQuery && !loading && !error ? (
+        <div className="mf-glass rounded-3xl p-8 text-center">
+          <Search className="mx-auto h-8 w-8 text-[var(--mf-text-tertiary)]" />
+          <p className="mt-2 text-sm font-extrabold">No results for &ldquo;{searchedQuery}&rdquo;</p>
+          <p className="mt-1 text-xs text-[var(--mf-text-secondary)]">
+            Try different keywords or switch the filter above.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setQuery("");
+              setSearchedQuery("");
+            }}
+            className="mt-3 rounded-full bg-[var(--mf-accent)]/15 px-4 py-1.5 text-xs font-bold text-[var(--mf-accent)]"
+          >
+            Back to Recent Searches
+          </button>
         </div>
       ) : (
         searchHistory.length > 0 && (
@@ -461,9 +519,18 @@ export default function SearchScreen({
               {searchHistory.map((item) => (
                 <div
                   key={item}
+                  role="button"
+                  tabIndex={0}
                   onClick={() => {
                     setQuery(item);
                     void runSearch(item);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setQuery(item);
+                      void runSearch(item);
+                    }
                   }}
                   className="mf-glass flex cursor-pointer items-center justify-between rounded-2xl px-3.5 py-2.5 transition hover:bg-white/10"
                 >
@@ -473,6 +540,7 @@ export default function SearchScreen({
                   </div>
                   <button
                     type="button"
+                    aria-label={`Remove ${item} from search history`}
                     onClick={(e) => {
                       e.stopPropagation();
                       deleteSearchHistoryItem(item);

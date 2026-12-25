@@ -33,7 +33,7 @@ export default function NavigationShell({
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
 }) {
-  const { canInstallPwa, installPwa, currentTrack } = useMusic();
+  const { canInstallPwa, installPwa } = useMusic();
 
   return (
     <>
@@ -99,9 +99,7 @@ export default function NavigationShell({
 
       {/* Mobile Floating Glass Bottom Navigation */}
       <nav
-        className={`mf-glass-high fixed inset-x-3 bottom-3 z-30 rounded-3xl px-2 py-1.5 shadow-2xl md:hidden ${
-          currentTrack ? "" : ""
-        }`}
+        className="mf-glass-high fixed inset-x-3 bottom-[calc(0.75rem_+_var(--mf-safe-bottom))] z-30 rounded-3xl px-2 py-1.5 shadow-2xl md:hidden"
       >
         <div className="grid grid-cols-5 items-center gap-1">
           {PRIMARY_TABS.map((tab) => {

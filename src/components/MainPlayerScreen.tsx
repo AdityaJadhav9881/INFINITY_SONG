@@ -100,9 +100,9 @@ export default function MainPlayerScreen({
   const [artTheme, setArtTheme] = useState<DynamicArtworkTheme>({
     primaryAccent: "#7C6CFF",
     secondaryAccent: "#22D3EE",
-    atmosphericBg: "rgba(20, 20, 36, 0.96)",
+    atmosphericBg: "rgb(20, 20, 36)",
   });
-  const [lyrics, setLyrics] = useState<LyricsPayload | null>(null);
+  const [lyricsState, setLyricsState] = useState<LyricsPayload | null>(null);
   const [draggingPct, setDraggingPct] = useState<number | null>(null);
   const scrubberRef = useRef<HTMLDivElement | null>(null);
 
@@ -120,20 +120,33 @@ export default function MainPlayerScreen({
   useEffect(() => {
     if (!open || !currentTrack) return;
     let alive = true;
+    const songId = currentTrack.songId;
     fetch(
-      `/api/yt/lyrics?videoId=${encodeURIComponent(currentTrack.songId)}&title=${encodeURIComponent(currentTrack.title)}&artist=${encodeURIComponent(currentTrack.artist)}`,
+      `/api/yt/lyrics?videoId=${encodeURIComponent(songId)}&title=${encodeURIComponent(currentTrack.title)}&artist=${encodeURIComponent(currentTrack.artist)}`,
     )
       .then((r) => r.json())
-      .then((d: { lyrics?: LyricsPayload }) => {
-        if (alive && d.lyrics) setLyrics(d.lyrics);
+      .then((d: { lyrics?: LyricsPayload | null }) => {
+        if (!alive) return;
+        // Always settle to a payload keyed by this songId — otherwise a failed
+        // request leaves `lyricsLoading` true forever ("Fetching lyrics…").
+        setLyricsState(
+          d.lyrics
+            ? { ...d.lyrics, songId }
+            : { songId, plainText: null, syncedLrc: null, source: "None" },
+        );
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!alive) return;
+        setLyricsState({ songId, plainText: null, syncedLrc: null, source: "None" });
+      });
     return () => {
       alive = false;
     };
   }, [currentTrack, open]);
 
-  const lyricsLoading = Boolean(open && currentTrack && lyrics?.songId !== currentTrack.songId);
+  const lyrics =
+    currentTrack && lyricsState?.songId === currentTrack.songId ? lyricsState : null;
+  const lyricsLoading = Boolean(open && currentTrack && !lyrics);
 
   const parsedLrc = useMemo(
     () => (lyrics?.syncedLrc ? parseSyncedLrc(lyrics.syncedLrc) : []),
@@ -191,24 +204,29 @@ export default function MainPlayerScreen({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col overflow-hidden text-white transition-colors duration-700"
+      className="mf-always-dark fixed inset-0 z-50 flex flex-col overflow-hidden text-white transition-colors duration-700"
       style={{
-        background: `radial-gradient(90vw 55vh at 50% 10%, ${artTheme.primaryAccent}44, transparent 70%), radial-gradient(75vw 50vh at 80% 90%, ${artTheme.secondaryAccent}24, transparent 70%), ${artTheme.atmosphericBg}`,
+        // Split into two properties on purpose: a single `background` shorthand is
+        // an all-or-nothing declaration, so one malformed gradient layer would
+        // discard the colour too and leave the overlay see-through.
+        backgroundColor: artTheme.atmosphericBg,
+        backgroundImage: `radial-gradient(90vw 55vh at 50% 10%, ${artTheme.primaryAccent}44, transparent 70%), radial-gradient(75vw 50vh at 80% 90%, ${artTheme.secondaryAccent}24, transparent 70%)`,
       }}
     >
       {/* Top Bar */}
-      <div className="mx-auto flex w-full max-w-4xl items-center justify-between px-4 pt-4 pb-2">
+      <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-2 px-4 pt-4 pb-2">
         <button
           type="button"
           onClick={onClose}
-          className="flex h-10 w-10 items-center justify-center rounded-full bg-white/10 transition hover:bg-white/20"
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/10 transition hover:bg-white/20"
           aria-label="Minimize player"
         >
           <ChevronDown className="h-5 w-5" />
         </button>
 
-        {/* Pill Tabs */}
-        <div className="flex items-center gap-1 rounded-full bg-black/35 p-1 backdrop-blur-md">
+        {/* Pill Tabs — horizontally scrollable so the strip never overflows
+            narrow (<=390px) phone viewports. */}
+        <div className="flex min-w-0 flex-1 items-center justify-center gap-1 overflow-x-auto rounded-full bg-black/35 p-1 backdrop-blur-md [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {[
             { id: "player" as const, label: "Now Playing" },
             { id: "lyrics" as const, label: "Lyrics" },
@@ -219,7 +237,7 @@ export default function MainPlayerScreen({
               key={t.id}
               type="button"
               onClick={() => setTab(t.id)}
-              className={`rounded-full px-3 py-1.5 text-[11px] font-bold transition ${
+              className={`shrink-0 rounded-full px-3 py-1.5 text-[11px] font-bold whitespace-nowrap transition ${
                 tab === t.id ? "bg-white text-black" : "text-white/70 hover:text-white"
               }`}
             >
@@ -231,7 +249,8 @@ export default function MainPlayerScreen({
         <button
           type="button"
           onClick={onOpenSleepTimer}
-          className={`flex h-10 items-center gap-1 rounded-full px-3 text-xs font-bold transition ${
+          aria-label="Sleep timer"
+          className={`flex h-10 shrink-0 items-center gap-1 rounded-full px-3 text-xs font-bold transition ${
             sleepRemainingSec !== null ? "bg-white/20 text-white" : "bg-white/10 text-white/80 hover:bg-white/20"
           }`}
         >
@@ -245,9 +264,14 @@ export default function MainPlayerScreen({
       {/* Main Content Body */}
       <div className="mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col justify-between px-5 pb-6">
         {tab === "player" && (
-          <div className="flex min-h-0 flex-1 flex-col items-center justify-evenly gap-3 py-2">
+          // Outer box scrolls; the inner box is `min-h-full` so `justify-evenly`
+          // still centres a short stack, while a tall one grows normally instead
+          // of pushing its top out of reach (a plain `justify-evenly` + overflow
+          // container makes the artwork unscrollable-to).
+          <div className="min-h-0 flex-1 overflow-y-auto">
+          <div className="flex min-h-full flex-col items-center justify-evenly gap-3 py-2">
             {/* Artwork + Breathing Halo */}
-            <div className="relative flex w-full max-w-[300px] items-center justify-center sm:max-w-[340px]">
+            <div className="relative flex w-full max-w-[min(300px,44vh)] items-center justify-center sm:max-w-[min(340px,44vh)]">
               <div
                 className="absolute -inset-6 rounded-[40px] blur-3xl transition-opacity duration-500"
                 style={{
@@ -406,6 +430,7 @@ export default function MainPlayerScreen({
               <button
                 type="button"
                 onClick={toggleShuffle}
+                aria-label={shuffle ? "Disable shuffle" : "Enable shuffle"}
                 className={`flex h-10 w-10 items-center justify-center rounded-full transition ${
                   shuffle ? "bg-white/20 text-[var(--mf-tertiary)]" : "text-white/60 hover:text-white"
                 }`}
@@ -416,6 +441,7 @@ export default function MainPlayerScreen({
               <button
                 type="button"
                 onClick={() => seekBy(-10_000)}
+                aria-label="Rewind 10 seconds"
                 className="flex h-10 w-10 items-center justify-center rounded-full text-white/75 hover:bg-white/10"
                 title="Rewind 10s"
               >
@@ -425,6 +451,7 @@ export default function MainPlayerScreen({
               <button
                 type="button"
                 onClick={() => void skipPrevious()}
+                aria-label="Previous track"
                 className="flex h-12 w-12 items-center justify-center rounded-full text-white hover:bg-white/10"
               >
                 <SkipBack className="h-6 w-6 fill-current" />
@@ -433,6 +460,7 @@ export default function MainPlayerScreen({
               <button
                 type="button"
                 onClick={() => void togglePlayPause()}
+                aria-label={isPlaying ? "Pause" : "Play"}
                 className="flex h-16 w-16 items-center justify-center rounded-full text-black shadow-2xl transition active:scale-95"
                 style={{ backgroundColor: "#ffffff" }}
               >
@@ -446,6 +474,7 @@ export default function MainPlayerScreen({
               <button
                 type="button"
                 onClick={() => void skipNext()}
+                aria-label="Next track"
                 className="flex h-12 w-12 items-center justify-center rounded-full text-white hover:bg-white/10"
               >
                 <SkipForward className="h-6 w-6 fill-current" />
@@ -454,6 +483,7 @@ export default function MainPlayerScreen({
               <button
                 type="button"
                 onClick={() => seekBy(10_000)}
+                aria-label="Forward 10 seconds"
                 className="flex h-10 w-10 items-center justify-center rounded-full text-white/75 hover:bg-white/10"
                 title="Forward 10s"
               >
@@ -463,6 +493,7 @@ export default function MainPlayerScreen({
               <button
                 type="button"
                 onClick={cycleRepeat}
+                aria-label={`Repeat mode: ${repeatMode.toLowerCase()}`}
                 className={`flex h-10 w-10 items-center justify-center rounded-full transition ${
                   repeatMode !== "OFF" ? "bg-white/20 text-[var(--mf-tertiary)]" : "text-white/60 hover:text-white"
                 }`}
@@ -470,6 +501,7 @@ export default function MainPlayerScreen({
                 {repeatMode === "ONE" ? <Repeat1 className="h-4 w-4" /> : <Repeat className="h-4 w-4" />}
               </button>
             </div>
+          </div>
           </div>
         )}
 
@@ -552,6 +584,7 @@ export default function MainPlayerScreen({
                       <button
                         type="button"
                         onClick={() => removeFromQueue(idx)}
+                        aria-label={`Remove ${item.title} from queue`}
                         className="rounded-lg p-1.5 text-white/50 hover:bg-white/10 hover:text-rose-400"
                       >
                         <Trash2 className="h-3.5 w-3.5" />

@@ -19,7 +19,10 @@ export const metadata: Metadata = {
   },
   appleWebApp: {
     capable: true,
-    statusBarStyle: "black-translucent",
+    // `black-translucent` lets the page render *under* the iOS status bar/notch,
+    // which hides the top of every screen once installed. `black` keeps the
+    // status bar opaque and lays content out below it.
+    statusBarStyle: "black",
     title: "Infinity Stream",
   },
 };
@@ -28,7 +31,9 @@ export const viewport: Viewport = {
   themeColor: "#09090b",
   width: "device-width",
   initialScale: 1,
-  maximumScale: 1,
+  // `viewport-fit=cover` is required for env(safe-area-inset-*) to resolve on
+  // iOS, which is what keeps the installed-PWA chrome off the home indicator.
+  viewportFit: "cover",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

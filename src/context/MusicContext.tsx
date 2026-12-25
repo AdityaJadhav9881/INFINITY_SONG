@@ -254,13 +254,19 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
       graphRef.current.applyPreset(preferences.equalizerPreset);
       graphRef.current.applyVolumeNorm(preferences.volumeNormalization);
     }
-    if (typeof document !== "undefined") {
+    if (typeof document === "undefined") return;
+    const applyTheme = () => {
       const wantsLight =
         preferences.themeMode === "light" ||
         (preferences.themeMode === "system" &&
           window.matchMedia?.("(prefers-color-scheme: light)").matches);
       document.documentElement.setAttribute("data-theme", wantsLight ? "light" : "dark");
-    }
+    };
+    applyTheme();
+    if (preferences.themeMode !== "system" || !window.matchMedia) return;
+    const mq = window.matchMedia("(prefers-color-scheme: light)");
+    mq.addEventListener?.("change", applyTheme);
+    return () => mq.removeEventListener?.("change", applyTheme);
   }, [preferences]);
 
   useEffect(() => {
@@ -428,6 +434,8 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
   const ensureAudioGraph = useCallback(() => {
     const audio = audioRef.current;
     if (!audio) return;
+    // Keep pitch constant if skip-silence ever nudges playbackRate.
+    audio.preservesPitch = true;
     if (!graphRef.current) {
       try {
         const graph = createWebAudioGraph(audio);
@@ -571,26 +579,57 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     [loadAndPlayAtIndex],
   );
 
-  const playNextInQueue = useCallback((item: Track | SearchResultItem) => {
-    const track = toTrack(item);
-    setQueue((prev) => {
-      if (prev.length === 0) return [track];
-      const insertAt = Math.min(prev.length, Math.max(0, indexRef.current + 1));
-      const copy = prev.filter((t) => t.songId !== track.songId);
-      copy.splice(Math.min(insertAt, copy.length), 0, track);
-      return copy;
-    });
-    pushNotification("Playing Next", `${track.title} added right after the current track.`, "INFO");
-  }, [pushNotification]);
+  const playNextInQueue = useCallback(
+    (item: Track | SearchResultItem) => {
+      const track = toTrack(item);
+      const prev = queueRef.current;
+      let nextQueue: Track[];
+      let nextIdx = indexRef.current;
+      if (prev.length === 0) {
+        nextQueue = [track];
+        nextIdx = 0;
+        setCurrentIndex(0);
+        indexRef.current = 0;
+      } else {
+        const curSongId = prev[indexRef.current]?.songId;
+        const filtered = prev.filter((t) => t.songId !== track.songId);
+        const curPos = curSongId ? filtered.findIndex((t) => t.songId === curSongId) : -1;
+        const insertAt = curPos >= 0 ? curPos + 1 : Math.min(filtered.length, Math.max(0, indexRef.current + 1));
+        nextQueue = [...filtered];
+        nextQueue.splice(insertAt, 0, track);
+        nextIdx = curPos >= 0 ? curPos : Math.max(0, Math.min(indexRef.current, nextQueue.length - 1));
+        if (nextIdx !== indexRef.current) {
+          indexRef.current = nextIdx;
+          setCurrentIndex(nextIdx);
+        }
+      }
+      queueRef.current = nextQueue;
+      setQueue(nextQueue);
+      persistQueueSnapshot(nextQueue, nextIdx, shuffleRef.current, repeatRef.current, positionRef.current);
+      pushNotification("Playing Next", `${track.title} added right after the current track.`, "INFO");
+    },
+    [persistQueueSnapshot, pushNotification],
+  );
 
-  const enqueueTrack = useCallback((item: Track | SearchResultItem) => {
-    const track = toTrack(item);
-    setQueue((prev) => {
-      if (prev.some((t) => t.songId === track.songId)) return prev;
-      return [...prev, track];
-    });
-    pushNotification("Added to Queue", `${track.title} queued.`, "INFO");
-  }, [pushNotification]);
+  const enqueueTrack = useCallback(
+    (item: Track | SearchResultItem) => {
+      const track = toTrack(item);
+      const prev = queueRef.current;
+      if (prev.some((t) => t.songId === track.songId)) {
+        pushNotification("Already in Queue", `${track.title} is already queued.`, "INFO");
+        return;
+      }
+      const nextQueue = [...prev, track];
+      const nextIdx = indexRef.current >= 0 ? indexRef.current : 0;
+      queueRef.current = nextQueue;
+      indexRef.current = nextIdx;
+      setQueue(nextQueue);
+      if (currentIndex < 0) setCurrentIndex(0);
+      persistQueueSnapshot(nextQueue, nextIdx, shuffleRef.current, repeatRef.current, positionRef.current);
+      pushNotification("Added to Queue", `${track.title} queued.`, "INFO");
+    },
+    [currentIndex, persistQueueSnapshot, pushNotification],
+  );
 
   const skipNext = useCallback(async () => {
     const list = queueRef.current;
@@ -712,14 +751,30 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     [loadAndPlayAtIndex],
   );
 
-  const removeFromQueue = useCallback((idx: number) => {
-    setQueue((prev) => {
-      if (idx < 0 || idx >= prev.length) return prev;
+  const removeFromQueue = useCallback(
+    (idx: number) => {
+      const prev = queueRef.current;
+      if (idx < 0 || idx >= prev.length) return;
+      const curIdx = indexRef.current;
       const next = prev.filter((_, i) => i !== idx);
-      if (idx < indexRef.current) setCurrentIndex((c) => Math.max(0, c - 1));
-      return next;
-    });
-  }, []);
+      let nextIdx: number;
+      if (next.length === 0) {
+        nextIdx = -1;
+      } else if (idx < curIdx) {
+        nextIdx = Math.max(0, curIdx - 1);
+      } else if (idx === curIdx) {
+        nextIdx = Math.min(curIdx, next.length - 1);
+      } else {
+        nextIdx = curIdx;
+      }
+      queueRef.current = next;
+      indexRef.current = nextIdx;
+      setQueue(next);
+      setCurrentIndex(nextIdx);
+      persistQueueSnapshot(next, nextIdx, shuffleRef.current, repeatRef.current, positionRef.current);
+    },
+    [persistQueueSnapshot],
+  );
 
   const clearQueue = useCallback(() => {
     stopYtBridge();
@@ -728,19 +783,33 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
       audio.pause();
       audio.removeAttribute("src");
     }
+    queueRef.current = [];
+    indexRef.current = -1;
+    positionRef.current = 0;
+    durationRef.current = 0;
     setQueue([]);
     setCurrentIndex(-1);
+    setPositionMs(0);
+    setDurationMs(0);
     setIsPlaying(false);
     setPlaybackStatus("IDLE");
-  }, [stopYtBridge]);
+    persistQueueSnapshot([], -1, shuffleRef.current, repeatRef.current, 0);
+  }, [persistQueueSnapshot, stopYtBridge]);
 
   const toggleShuffle = useCallback(() => {
-    setShuffle((s) => !s);
-  }, []);
+    const next = !shuffleRef.current;
+    shuffleRef.current = next;
+    setShuffle(next);
+    persistQueueSnapshot(queueRef.current, indexRef.current, next, repeatRef.current, positionRef.current);
+  }, [persistQueueSnapshot]);
 
   const cycleRepeat = useCallback(() => {
-    setRepeatMode((r) => (r === "OFF" ? "ALL" : r === "ALL" ? "ONE" : "OFF"));
-  }, []);
+    const cur = repeatRef.current;
+    const next: RepeatMode = cur === "OFF" ? "ALL" : cur === "ALL" ? "ONE" : "OFF";
+    repeatRef.current = next;
+    setRepeatMode(next);
+    persistQueueSnapshot(queueRef.current, indexRef.current, shuffleRef.current, next, positionRef.current);
+  }, [persistQueueSnapshot]);
 
   const downloadTrackOffline = useCallback(
     async (item: Track | SearchResultItem) => {
@@ -996,15 +1065,43 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     if (!isPlaying) return;
     let raf = 0;
     let lastSave = 0;
+    let lastBarPush = 0;
+    let lastBarsKey = "";
+    let silentStreak = 0;
 
     const frame = (now: number) => {
       const graph = graphRef.current;
       const audio = audioRef.current;
       if (graph) {
         const { bars, isSilent } = graph.readBarsAndEnergy(24);
-        setVisualizerBars(bars);
-        if (audio && prefsRef.current.skipSilence && isSilent && audio.currentTime > 1 && audio.duration - audio.currentTime > 2) {
-          audio.playbackRate = 1.85;
+
+        // Throttled + quantised: pushing a fresh array into context on every
+        // animation frame re-renders every consumer of useMusic() ~60x/sec,
+        // which competes with the audio pipeline and causes audible dropouts.
+        if (now - lastBarPush >= 33) {
+          lastBarPush = now;
+          const key = bars.map((b) => Math.round(b * 24)).join(",");
+          if (key !== lastBarsKey) {
+            lastBarsKey = key;
+            setVisualizerBars(bars);
+          }
+        }
+
+        if (audio && prefsRef.current.skipSilence) {
+          const dur = audio.duration;
+          const finite = Number.isFinite(dur) && dur > 10;
+          // Never trim the intro or the outro — only genuine mid-track dead air.
+          const guard = finite ? Math.max(3, dur * 0.12) : 3;
+          const inSafeZone =
+            finite && audio.currentTime > guard && dur - audio.currentTime > guard;
+          // ~400ms of *continuous* low energy, so quiet notes, fades and
+          // reverb tails are never mistaken for silence.
+          silentStreak = isSilent ? silentStreak + 1 : 0;
+          if (inSafeZone && silentStreak > 24) {
+            if (audio.playbackRate !== 1.5) audio.playbackRate = 1.5;
+          } else if (audio.playbackRate !== 1) {
+            audio.playbackRate = 1;
+          }
         } else if (audio && audio.playbackRate !== 1) {
           audio.playbackRate = 1;
         }
@@ -1067,10 +1164,19 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
   }, [currentTrack, seekTo, skipNext, skipPrevious, togglePlayPause]);
 
   const refreshDiagnostics = useCallback(async () => {
-    const r = await fetch("/api/engine/self-heal");
-    const d = (await r.json()) as { diagnostics?: EngineDiagnostics };
-    if (d.diagnostics) setDiagnostics(d.diagnostics);
-  }, []);
+    try {
+      const r = await fetch("/api/engine/self-heal");
+      const d = (await r.json()) as { diagnostics?: EngineDiagnostics; error?: string };
+      if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+      if (d.diagnostics) setDiagnostics(d.diagnostics);
+    } catch (err) {
+      pushNotification(
+        "Engine Status Error",
+        err instanceof Error ? err.message : "Could not reach diagnostics API.",
+        "ERROR",
+      );
+    }
+  }, [pushNotification]);
 
   const triggerSelfHeal = useCallback(async () => {
     setSelfHealing(true);
@@ -1083,6 +1189,12 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
       } else {
         pushNotification("Self-Heal Issue", d.error || "Check network connection.", "ERROR");
       }
+    } catch (err) {
+      pushNotification(
+        "Self-Heal Failed",
+        err instanceof Error ? err.message : "Network error during self-heal.",
+        "ERROR",
+      );
     } finally {
       setSelfHealing(false);
     }
@@ -1090,10 +1202,18 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
 
   const installPwa = useCallback(async () => {
     if (!installEvent) return;
-    await installEvent.prompt();
-    const res = await installEvent.userChoice;
-    if (res.outcome === "accepted") setInstallEvent(null);
-  }, [installEvent]);
+    try {
+      await installEvent.prompt();
+      const res = await installEvent.userChoice;
+      if (res.outcome === "accepted") setInstallEvent(null);
+    } catch (err) {
+      pushNotification(
+        "Install Prompt Closed",
+        err instanceof Error ? err.message : "Could not trigger PWA installation.",
+        "INFO",
+      );
+    }
+  }, [installEvent, pushNotification]);
 
   const value = useMemo<MusicContextValue>(
     () => ({
@@ -1160,18 +1280,47 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
       refreshDiagnostics,
       triggerSelfHeal,
       signInWithGoogle: async () => {
-        await signInCloudGoogle();
+        try {
+          await signInCloudGoogle();
+          pushNotification("Cloud Sync Connected", "Signed in to Google Firebase sync.", "SUCCESS");
+        } catch (err) {
+          pushNotification(
+            "Sign-In Failed",
+            err instanceof Error ? err.message : "Could not sign in with Google.",
+            "ERROR",
+          );
+        }
       },
-      signOutGoogle: signOutCloud,
+      signOutGoogle: async () => {
+        try {
+          await signOutCloud();
+          pushNotification("Signed Out", "Switched back to local offline library.", "INFO");
+        } catch (err) {
+          pushNotification(
+            "Sign-Out Error",
+            err instanceof Error ? err.message : "Could not sign out cleanly.",
+            "ERROR",
+          );
+        }
+      },
       exportBackup: dbStore.exportBackup,
       importBackup: async (raw) => {
-        await dbStore.importBackup(raw);
-        const snap = await loadInitialLibrarySnapshot();
-        setTracks(snap.tracks);
-        setFavoriteIds(new Set(snap.favoriteIds));
-        setPlaylists(snap.playlists);
-        setEvents(snap.events);
-        setPreferences(snap.preferences);
+        try {
+          await dbStore.importBackup(raw);
+          const snap = await loadInitialLibrarySnapshot();
+          setTracks(snap.tracks);
+          setFavoriteIds(new Set(snap.favoriteIds));
+          setPlaylists(snap.playlists);
+          setEvents(snap.events);
+          setPreferences(snap.preferences);
+        } catch (err) {
+          pushNotification(
+            "Import Failed",
+            err instanceof Error ? err.message : "Invalid backup file.",
+            "ERROR",
+          );
+          throw err;
+        }
       },
     }),
     [

@@ -30,7 +30,7 @@ export default function MiniPlayer({ onExpand }: { onExpand: () => void }) {
   return (
     <div
       onClick={onExpand}
-      className="mf-glass-high fixed inset-x-3 bottom-[76px] z-30 cursor-pointer overflow-hidden rounded-2xl transition active:scale-[0.99] md:inset-x-auto md:right-6 md:bottom-5 md:left-[268px]"
+      className="mf-glass-high fixed inset-x-3 bottom-[calc(5.5rem_+_var(--mf-safe-bottom))] z-30 cursor-pointer overflow-hidden rounded-2xl transition active:scale-[0.99] md:inset-x-auto md:right-6 md:bottom-5 md:left-[268px]"
       style={{
         boxShadow: isPlaying
           ? "inset 0 1px 0 rgba(255,255,255,0.22), 0 18px 46px rgba(0,0,0,0.65), 0 0 28px rgba(124,108,255,0.26)"

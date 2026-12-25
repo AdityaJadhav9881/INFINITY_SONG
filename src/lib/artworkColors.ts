@@ -7,7 +7,7 @@ export interface DynamicArtworkTheme {
 const DEFAULT_ARTWORK_THEME: DynamicArtworkTheme = {
   primaryAccent: "#7C6CFF",
   secondaryAccent: "#22D3EE",
-  atmosphericBg: "rgba(26, 26, 46, 0.92)",
+  atmosphericBg: "rgb(26, 26, 46)",
 };
 
 const themeCache = new Map<string, DynamicArtworkTheme>();
@@ -70,16 +70,24 @@ export async function extractArtworkColors(artworkUrl: string): Promise<DynamicA
         const avgG = Math.max(12, Math.round((gSum / Math.max(1, cnt)) * 0.35));
         const avgB = Math.max(20, Math.round((bSum / Math.max(1, cnt)) * 0.42));
 
-        const primaryAccent = bestSat > 0.18 ? `rgb(${rBest}, ${gBest}, ${bBest})` : "#7C6CFF";
+        // Accents MUST be #rrggbb hex: consumers append 2-digit alpha suffixes
+        // (e.g. `${primaryAccent}44`). A comma-form `rgb(r, g, b)` + suffix yields
+        // invalid CSS (`rgb(1, 2, 3)44`) which makes the whole `background`
+        // shorthand fail to parse -> the expanded player renders fully transparent.
+        const toHex = (r: number, g: number, b: number) =>
+          `#${[r, g, b].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0")).join("")}`;
+
+        const primaryAccent = bestSat > 0.18 ? toHex(rBest, gBest, bBest) : "#7C6CFF";
         const secondaryAccent =
           bestSat > 0.18
-            ? `rgb(${Math.min(255, bBest + 30)}, ${Math.min(255, gBest + 20)}, ${Math.min(255, rBest + 40)})`
+            ? toHex(Math.min(255, bBest + 30), Math.min(255, gBest + 20), Math.min(255, rBest + 40))
             : "#22D3EE";
 
         const result: DynamicArtworkTheme = {
           primaryAccent,
           secondaryAccent,
-          atmosphericBg: `rgba(${avgR}, ${avgG}, ${avgB}, 0.94)`,
+          // Fully opaque so the expanded player always covers the screen behind it.
+          atmosphericBg: `rgb(${avgR}, ${avgG}, ${avgB})`,
         };
         themeCache.set(artworkUrl, result);
         resolve(result);

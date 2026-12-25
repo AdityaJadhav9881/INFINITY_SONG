@@ -27,6 +27,8 @@ interface CachedStream {
   mimeType: string;
   itag: number;
   contentLength: number;
+  /** Upstream bitrate in bits/sec when known — used to pick the best source. */
+  bitrate?: number;
   expiresAtMs: number;
   clientUsed: string;
   userAgent: string;
@@ -80,9 +82,9 @@ const WEB_UA =
 
 const ITAG_QUALITY_MAP: Record<AudioQuality, number[]> = {
   Low: [249, 139, 250, 140, 251],
-  Medium: [140, 250, 139, 249, 251],
-  High: [251, 140, 250, 249, 139, 171],
-  Lossless: [251, 252, 172, 171, 140, 250, 249, 139],
+  Medium: [140, 250, 251, 139, 249],
+  High: [251, 140, 171, 250, 249, 139],
+  Lossless: [774, 252, 251, 172, 141, 171, 140],
 };
 
 export function normalizeVideoId(raw: string): string {
@@ -154,60 +156,62 @@ async function ensureVisitorContext(forceRefresh = false): Promise<{
   return { visitorData: state.visitorData, apiKey: state.apiKey };
 }
 
+let inflightSelfHealPromise: Promise<EngineDiagnostics> | null = null;
+const SELF_HEAL_MIN_INTERVAL_MS = 20_000;
+
 /**
  * Self-Heal Engine from official YT / Extractor repositories & live YouTube embeds:
  *  - Syncs latest extractor release versions (`yt-dlp` & `YouTube.js` repos on GitHub)
  *  - Extracts fresh `VISITOR_DATA` + `INNERTUBE_API_KEY` + `player` hash + `STS`
- *  - Optionally upgrades local `yt-dlp` package if Python is available on host
  *  - Rebuilds Innertube session cleanly and purges expired/blocked stream caches
+ *  - Rate-limited single-flight execution (no shell-outs) for serverless safety
  */
 export async function runSelfHealFromYtRepo(reason = "Manual self-heal"): Promise<EngineDiagnostics> {
-  const notes: string[] = [];
-  state.streamCache.clear();
-
-  const [ytDlpRes, ytJsRes] = await Promise.allSettled([
-    fetch("https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest", {
-      headers: { "User-Agent": "InfinityStream-SelfHeal/2.0", Accept: "application/vnd.github+json" },
-      signal: AbortSignal.timeout(8_000),
-    }).then((r) => (r.ok ? (r.json() as Promise<{ tag_name?: string }>) : null)),
-    fetch("https://api.github.com/repos/LuanRT/YouTube.js/releases/latest", {
-      headers: { "User-Agent": "InfinityStream-SelfHeal/2.0", Accept: "application/vnd.github+json" },
-      signal: AbortSignal.timeout(8_000),
-    }).then((r) => (r.ok ? (r.json() as Promise<{ tag_name?: string }>) : null)),
-    ensureVisitorContext(true),
-  ]);
-
-  if (ytDlpRes.status === "fulfilled" && ytDlpRes.value?.tag_name) {
-    state.ytDlpLatestVersion = ytDlpRes.value.tag_name;
-    notes.push(`yt-dlp ${ytDlpRes.value.tag_name}`);
-  }
-  if (ytJsRes.status === "fulfilled" && ytJsRes.value?.tag_name) {
-    state.youtubeJsVersion = `${ytJsRes.value.tag_name} (active 18.3.0)`;
-    notes.push(`YT.js ${ytJsRes.value.tag_name}`);
-  }
-  if (state.playerHash && state.playerHash !== "default") {
-    notes.push(`player=${state.playerHash}`);
+  if (inflightSelfHealPromise) return inflightSelfHealPromise;
+  if (state.lastSelfHealAt && Date.now() - state.lastSelfHealAt < SELF_HEAL_MIN_INTERVAL_MS) {
+    state.streamCache.clear();
+    return getEngineDiagnostics();
   }
 
-  // Upgrade local python yt-dlp fallback silently if present (non-fatal on serverless)
+  inflightSelfHealPromise = (async () => {
+    const notes: string[] = [];
+    state.streamCache.clear();
+
+    const [ytDlpRes, ytJsRes] = await Promise.allSettled([
+      fetch("https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest", {
+        headers: { "User-Agent": "InfinityStream-SelfHeal/2.0", Accept: "application/vnd.github+json" },
+        signal: AbortSignal.timeout(8_000),
+      }).then((r) => (r.ok ? (r.json() as Promise<{ tag_name?: string }>) : null)),
+      fetch("https://api.github.com/repos/LuanRT/YouTube.js/releases/latest", {
+        headers: { "User-Agent": "InfinityStream-SelfHeal/2.0", Accept: "application/vnd.github+json" },
+        signal: AbortSignal.timeout(8_000),
+      }).then((r) => (r.ok ? (r.json() as Promise<{ tag_name?: string }>) : null)),
+      ensureVisitorContext(true),
+    ]);
+
+    if (ytDlpRes.status === "fulfilled" && ytDlpRes.value?.tag_name) {
+      state.ytDlpLatestVersion = ytDlpRes.value.tag_name;
+      notes.push(`yt-dlp ${ytDlpRes.value.tag_name}`);
+    }
+    if (ytJsRes.status === "fulfilled" && ytJsRes.value?.tag_name) {
+      state.youtubeJsVersion = `${ytJsRes.value.tag_name} (active 18.3.0)`;
+      notes.push(`YT.js ${ytJsRes.value.tag_name}`);
+    }
+    if (state.playerHash && state.playerHash !== "default") {
+      notes.push(`player=${state.playerHash}`);
+    }
+
+    await getInnertube(true);
+    state.lastSelfHealAt = Date.now();
+    state.lastHealResult = `${reason}: ${notes.length > 0 ? notes.join(" · ") : "Session rotated"}`;
+    return getEngineDiagnostics();
+  })();
+
   try {
-    const { execFile } = await import("node:child_process");
-    const { promisify } = await import("node:util");
-    const execFileAsync = promisify(execFile);
-    await execFileAsync(
-      "python",
-      ["-m", "pip", "install", "--upgrade", "yt-dlp", "--quiet"],
-      { timeout: 25_000 },
-    );
-    notes.push("local yt-dlp synced");
-  } catch {
-    // Cloud/serverless hosts without Python rely on pure-Node VISIONOS + InnerTube
+    return await inflightSelfHealPromise;
+  } finally {
+    inflightSelfHealPromise = null;
   }
-
-  await getInnertube(true);
-  state.lastSelfHealAt = Date.now();
-  state.lastHealResult = `${reason}: ${notes.length > 0 ? notes.join(" · ") : "Session rotated"}`;
-  return getEngineDiagnostics();
 }
 
 export function getEngineDiagnostics(): EngineDiagnostics {
@@ -360,6 +364,7 @@ async function resolveViaVisionOS(
       mimeType: (fmt.mime_type || "audio/mp4").split(";")[0].trim() || "audio/mp4",
       itag: Number(fmt.itag ?? 140),
       contentLength: Number(fmt.content_length ?? -1),
+      bitrate: Number(fmt.bitrate ?? 0) || undefined,
       expiresAtMs: expMs,
       clientUsed: "VISIONOS",
       userAgent: VISIONOS_UA,
@@ -368,11 +373,20 @@ async function resolveViaVisionOS(
   return null;
 }
 
-async function resolveViaYtDlp(videoId: string): Promise<CachedStream | null> {
+async function resolveViaYtDlp(
+  videoId: string,
+  quality: AudioQuality = "High",
+): Promise<CachedStream | null> {
   try {
     const { execFile } = await import("node:child_process");
     const { promisify } = await import("node:util");
     const execFileAsync = promisify(execFile);
+    const formatExpr =
+      quality === "Low"
+        ? "bestaudio[abr<=75]/worstaudio/bestaudio"
+        : quality === "Medium"
+          ? "bestaudio[abr<=145][ext=m4a]/bestaudio[ext=m4a]/bestaudio"
+          : "bestaudio/bestaudio[ext=m4a]";
     const { stdout } = await execFileAsync(
       "python",
       [
@@ -383,7 +397,7 @@ async function resolveViaYtDlp(videoId: string): Promise<CachedStream | null> {
         "node",
         "-j",
         "-f",
-        "bestaudio[ext=m4a]/bestaudio",
+        formatExpr,
         `https://www.youtube.com/watch?v=${videoId}`,
       ],
       { timeout: 22_000, maxBuffer: 4 * 1024 * 1024 },
@@ -392,6 +406,7 @@ async function resolveViaYtDlp(videoId: string): Promise<CachedStream | null> {
       url?: string;
       format_id?: string;
       filesize?: number;
+      abr?: number;
       ext?: string;
       http_headers?: Record<string, string>;
     };
@@ -401,6 +416,7 @@ async function resolveViaYtDlp(videoId: string): Promise<CachedStream | null> {
       mimeType: d.ext === "webm" ? "audio/webm" : "audio/mp4",
       itag: Number(d.format_id ?? 140) || 140,
       contentLength: Number(d.filesize ?? -1),
+      bitrate: typeof d.abr === "number" ? Math.round(d.abr * 1000) : undefined,
       expiresAtMs: Date.now() + 4 * 3600_000,
       clientUsed: "YT_DLP_SELF_HEALED",
       userAgent: d.http_headers?.["User-Agent"] || VISIONOS_UA,
@@ -544,9 +560,9 @@ async function resolveViaDirectAacCdn(
 
   if (!bestEnc) return null;
 
-  const bitrate = quality === "Low" ? "96" : quality === "Medium" ? "160" : "320";
+  const bitrate = quality === "Low" ? "96" : quality === "Lossless" ? "320" : "160";
   const authRes = await fetch(
-    `https://www.jiosaavn.com/api.php?__call=song.generateAuthToken&url=${encodeURIComponent(bestEnc)}&bitrate=${bitrate}&api_version=4&_format=json&ctx=web6dot0&_marker=0`,
+    `https://www.jiosaavn.com/api.php?__call=song.generateAuthToken&url=${encodeURIComponent(bestEnc)}&bitrate=${quality === "Low" ? "96" : "320"}&api_version=4&_format=json&ctx=web6dot0&_marker=0`,
     { headers: { "User-Agent": WEB_UA }, signal: AbortSignal.timeout(5_500) },
   );
   if (!authRes.ok) return null;
@@ -554,12 +570,24 @@ async function resolveViaDirectAacCdn(
   if (!authJson.auth_url) return null;
 
   const parsedAuth = new URL(authJson.auth_url);
-  const directAacUrl = `https://aac.saavncdn.com${parsedAuth.pathname}`;
-  const probe = await fetch(directAacUrl, {
+  const directPath = parsedAuth.pathname.replace(/_\d+\.mp4$/, `_${bitrate}.mp4`);
+  let directAacUrl = `https://aac.saavncdn.com${directPath}`;
+  let probe = await fetch(directAacUrl, {
     headers: { Range: "bytes=0-511", "User-Agent": WEB_UA },
     signal: AbortSignal.timeout(5_500),
   });
-  const ct = (probe.headers.get("content-type") || "").toLowerCase();
+  let ct = (probe.headers.get("content-type") || "").toLowerCase();
+  if ((probe.status !== 200 && probe.status !== 206) || ct.includes("text/html")) {
+    if (probe.body) await probe.body.cancel().catch(() => {});
+    if (directPath !== parsedAuth.pathname) {
+      directAacUrl = `https://aac.saavncdn.com${parsedAuth.pathname}`;
+      probe = await fetch(directAacUrl, {
+        headers: { Range: "bytes=0-511", "User-Agent": WEB_UA },
+        signal: AbortSignal.timeout(5_500),
+      });
+      ct = (probe.headers.get("content-type") || "").toLowerCase();
+    }
+  }
   if ((probe.status !== 200 && probe.status !== 206) || ct.includes("text/html")) {
     return null;
   }
@@ -571,20 +599,21 @@ async function resolveViaDirectAacCdn(
   return {
     url: directAacUrl,
     mimeType: "audio/mp4",
-    itag: 140,
+    itag: quality === "Lossless" ? 320 : quality === "Low" ? 96 : 160,
     contentLength: Number.isFinite(totalLen) ? totalLen : -1,
+    bitrate: Number(bitrate) * 1000,
     expiresAtMs: Date.now() + 4 * 3600_000,
-    clientUsed: "DIRECT_AAC_CDN",
+    clientUsed: `DIRECT_AAC_${bitrate}K`,
     userAgent: WEB_UA,
   };
 }
 
 /**
- * Multi-client anti-bot stream resolver:
- * 1) `VISIONOS` direct full-track AAC/M4A stream (pure Node, passes 1MB+ range & full GET)
- * 2) Direct 320kbps AAC CDN matcher (Vercel/AWS-IP resilient!)
- * 3) `youtubei.js` multi-client (`TV` / `IOS` / `YTMUSIC_ANDROID` / `WEB_EMBEDDED` / `YTMUSIC` / `WEB`)
- * 4) Auto self-heal session rotation + local `yt-dlp --js-runtimes node` fallback if blocked
+ * Multi-client anti-bot stream resolver with distinct quality tiers:
+ *  - `Lossless`: prefers 320kbps Studio AAC CDN -> else highest-bitrate YouTube Opus/AAC
+ *  - `High`: prefers 160kbps AAC CDN -> else YouTube 251 Opus (~146-160k) / 140 AAC
+ *  - `Medium`: prefers YouTube 140 AAC (~130k) -> fallback 160k AAC CDN
+ *  - `Low`: prefers YouTube 249/139 (~50k Data Saver) -> fallback 96k AAC CDN
  */
 export async function resolveAudioStream(
   rawVideoId: string,
@@ -601,7 +630,23 @@ export async function resolveAudioStream(
     return cached;
   }
 
-  // Tier 1: VISIONOS pure-Node direct stream (~450ms on unblocked residential/VPS IPs)
+  // High (160k AAC) and Lossless (320k Studio AAC) try Direct AAC CDN first so quality tiers
+  // deliver genuine higher bitrates instead of topping out at YouTube's ~130k free-tier ceiling.
+  if (quality === "Lossless" || quality === "High") {
+    try {
+      const aacStream = await resolveViaDirectAacCdn(videoId, quality, hints);
+      if (aacStream) {
+        state.activeClient = aacStream.clientUsed;
+        state.resolvedCount += 1;
+        state.streamCache.set(cacheKey, aacStream);
+        return aacStream;
+      }
+    } catch {
+      // Fall through to VISIONOS
+    }
+  }
+
+  // Tier 1 / Fallback: VISIONOS pure-Node direct stream (~450ms on unblocked IPs)
   try {
     const vision = await resolveViaVisionOS(videoId, quality, false);
     if (vision) {
@@ -612,20 +657,22 @@ export async function resolveAudioStream(
       return vision;
     }
   } catch {
-    // Fall through to Tier 2
+    // Fall through to Direct AAC / InnerTube
   }
 
-  // Tier 2: Direct 320kbps AAC CDN (fast, unblocked on Vercel AWS datacenter IPs)
-  try {
-    const aacStream = await resolveViaDirectAacCdn(videoId, quality, hints);
-    if (aacStream) {
-      state.activeClient = aacStream.clientUsed;
-      state.resolvedCount += 1;
-      state.streamCache.set(cacheKey, aacStream);
-      return aacStream;
+  // Direct AAC CDN fallback for Medium/Low when YouTube blocks datacenter IPs (e.g. Vercel)
+  if (quality === "Medium" || quality === "Low") {
+    try {
+      const aacStream = await resolveViaDirectAacCdn(videoId, quality, hints);
+      if (aacStream) {
+        state.activeClient = aacStream.clientUsed;
+        state.resolvedCount += 1;
+        state.streamCache.set(cacheKey, aacStream);
+        return aacStream;
+      }
+    } catch {
+      // Fall through to InnerTube
     }
-  } catch {
-    // Fall through to Tier 3
   }
 
   // Tier 3: InnerTube multi-client rotation
@@ -698,6 +745,7 @@ export async function resolveAudioStream(
           mimeType: (fmt.mime_type || "audio/mp4").split(";")[0].trim() || "audio/mp4",
           itag: Number(fmt.itag ?? 140),
           contentLength: Number(fmt.content_length ?? -1),
+          bitrate: Number(fmt.bitrate ?? 0) || undefined,
           expiresAtMs: expMs - 300_000,
           clientUsed: client,
           userAgent: ua,
@@ -712,8 +760,8 @@ export async function resolveAudioStream(
     }
   }
 
-  // Tier 4: Local self-healed yt-dlp fallback
-  const ytDlpEntry = await resolveViaYtDlp(videoId);
+  // Tier 4: Local yt-dlp fallback
+  const ytDlpEntry = await resolveViaYtDlp(videoId, quality);
   if (ytDlpEntry) {
     state.activeClient = ytDlpEntry.clientUsed;
     state.resolvedCount += 1;

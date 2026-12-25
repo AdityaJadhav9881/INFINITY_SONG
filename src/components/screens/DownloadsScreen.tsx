@@ -92,6 +92,8 @@ export default function DownloadsScreen() {
           offlineTracks.map((tr) => (
             <div
               key={tr.songId}
+              role="button"
+              tabIndex={0}
               onClick={() =>
                 void playTrack({
                   songId: tr.songId,
@@ -105,6 +107,22 @@ export default function DownloadsScreen() {
                   lastPlayedDurationMs: 0,
                 })
               }
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  void playTrack({
+                    songId: tr.songId,
+                    title: tr.title,
+                    artist: tr.artist,
+                    artworkUrl: tr.artworkUrl,
+                    playCount: 0,
+                    lastPlayedAt: 0,
+                    addedAt: tr.downloadedAt,
+                    lastPlayedPositionMs: 0,
+                    lastPlayedDurationMs: 0,
+                  });
+                }
+              }}
               className="mf-glass flex cursor-pointer items-center gap-3 rounded-2xl p-2.5 transition hover:bg-white/10"
             >
               {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -121,6 +139,7 @@ export default function DownloadsScreen() {
               </div>
               <button
                 type="button"
+                aria-label={`Play ${tr.title} offline`}
                 className="rounded-full bg-[var(--mf-accent)]/15 p-2 text-[var(--mf-accent)]"
                 title="Play offline"
               >
@@ -128,6 +147,7 @@ export default function DownloadsScreen() {
               </button>
               <button
                 type="button"
+                aria-label={`Delete offline copy of ${tr.title}`}
                 onClick={(e) => {
                   e.stopPropagation();
                   void deleteOfflineTrack(tr.songId);

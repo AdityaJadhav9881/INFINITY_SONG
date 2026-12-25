@@ -25,7 +25,7 @@ export function AddToPlaylistModal({
   track: Track | SearchResultItem | null;
   onClose: () => void;
 }) {
-  const { playlists, createPlaylist, addTrackToPlaylist, removeTrackFromPlaylist } = useMusic();
+  const { playlists, createPlaylist, addTrackToPlaylist, removeTrackFromPlaylist, pushNotification } = useMusic();
   const [newName, setNewName] = useState("");
   if (!track) return null;
 
@@ -34,9 +34,17 @@ export function AddToPlaylistModal({
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newName.trim()) return;
-    const pl = await createPlaylist(newName.trim());
-    await addTrackToPlaylist(pl.id, track);
-    setNewName("");
+    try {
+      const pl = await createPlaylist(newName.trim());
+      await addTrackToPlaylist(pl.id, track);
+      setNewName("");
+    } catch (err) {
+      pushNotification(
+        "Playlist Error",
+        err instanceof Error ? err.message : "Could not create playlist.",
+        "ERROR",
+      );
+    }
   };
 
   return (
@@ -53,7 +61,7 @@ export function AddToPlaylistModal({
             <h3 className="text-base font-extrabold">Add to Playlist</h3>
             <p className="truncate text-xs text-[var(--mf-text-secondary)]">{track.title}</p>
           </div>
-          <button type="button" onClick={onClose} className="rounded-full p-1.5 hover:bg-white/10">
+          <button type="button" onClick={onClose} aria-label="Close" className="rounded-full p-1.5 hover:bg-white/10">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -134,7 +142,7 @@ export function SleepTimerModal({ open, onClose }: { open: boolean; onClose: () 
             <Timer className="h-4 w-4 text-[var(--mf-accent)]" />
             <h3 className="text-base font-extrabold">Sleep Timer</h3>
           </div>
-          <button type="button" onClick={onClose} className="rounded-full p-1.5 hover:bg-white/10">
+          <button type="button" onClick={onClose} aria-label="Close" className="rounded-full p-1.5 hover:bg-white/10">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -298,7 +306,7 @@ export function SongContextMenu({
             <p className="truncate text-xs font-extrabold">{track.title}</p>
             <p className="truncate text-[11px] text-[var(--mf-text-secondary)]">{track.artist}</p>
           </div>
-          <button type="button" onClick={onClose} className="rounded-full p-1 hover:bg-white/10">
+          <button type="button" onClick={onClose} aria-label="Close" className="rounded-full p-1 hover:bg-white/10">
             <X className="h-4 w-4" />
           </button>
         </div>

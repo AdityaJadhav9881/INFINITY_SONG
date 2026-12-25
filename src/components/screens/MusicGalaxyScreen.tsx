@@ -14,10 +14,13 @@ interface GalaxyNode {
 }
 
 export default function MusicGalaxyScreen() {
-  const { tracks, favoriteIds, currentTrack, playTrack } = useMusic();
+  const { tracks, favoriteIds, currentTrack, playTrack, preferences } = useMusic();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [zoom, setZoom] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
+  // Tracked so a window resize / orientation change re-runs the draw pass —
+  // otherwise the backing store keeps its old pixel size and renders blurry.
+  const [viewport, setViewport] = useState({ w: 0, h: 0 });
   const dragRef = useRef<{ active: boolean; x: number; y: number; moved: boolean }>({
     active: false,
     x: 0,
@@ -50,8 +53,8 @@ export default function MusicGalaxyScreen() {
 
     const dpr = window.devicePixelRatio || 1;
     const rect = canvas.getBoundingClientRect();
-    canvas.width = rect.width * dpr;
-    canvas.height = rect.height * dpr;
+    canvas.width = Math.max(1, Math.round((viewport.w || rect.width) * dpr));
+    canvas.height = Math.max(1, Math.round((viewport.h || rect.height) * dpr));
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     ctx.clearRect(0, 0, rect.width, rect.height);
@@ -90,14 +93,38 @@ export default function MusicGalaxyScreen() {
       ctx.fillStyle = n.color;
       ctx.fill();
 
-      ctx.fillStyle = "rgba(245,245,247,0.88)";
+      const isLightTheme =
+        typeof document !== "undefined" &&
+        document.documentElement.getAttribute("data-theme") === "light";
+      ctx.fillStyle = isLightTheme ? "rgba(15,23,42,0.88)" : "rgba(245,245,247,0.88)";
       ctx.font = "600 10px sans-serif";
       ctx.textAlign = "center";
       ctx.fillText(n.track.title.slice(0, 18), n.x, n.y + n.radius + 13);
     }
 
     ctx.restore();
-  }, [nodes, offset, zoom]);
+  }, [nodes, offset, zoom, viewport, preferences.themeMode]);
+
+  // Re-measure on resize so the canvas backing store always matches its layout box.
+  useEffect(() => {
+    const measure = () => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const r = canvas.getBoundingClientRect();
+      setViewport((prev) =>
+        Math.abs(prev.w - r.width) < 1 && Math.abs(prev.h - r.height) < 1
+          ? prev
+          : { w: r.width, h: r.height },
+      );
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    window.addEventListener("orientationchange", measure);
+    return () => {
+      window.removeEventListener("resize", measure);
+      window.removeEventListener("orientationchange", measure);
+    };
+  }, []);
 
   const handleCanvasClick = (clientX: number, clientY: number) => {
     const canvas = canvasRef.current;
@@ -143,7 +170,10 @@ export default function MusicGalaxyScreen() {
         </div>
       </div>
 
-      <div className="mf-glass relative h-[520px] w-full overflow-hidden rounded-3xl">
+      {/* Height is viewport-bound: a fixed 520px panel swallows most of a phone
+          screen, and `touch-none` means swipes over it pan the galaxy instead of
+          scrolling the page — so keep the panel short enough to scroll past. */}
+      <div className="mf-glass relative h-[min(520px,58vh)] w-full overflow-hidden rounded-3xl">
         {nodes.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center p-6 text-center">
             <Orbit className="h-10 w-10 text-[var(--mf-text-tertiary)]" />
@@ -156,6 +186,10 @@ export default function MusicGalaxyScreen() {
           <canvas
             ref={canvasRef}
             onPointerDown={(e) => {
+              // Capture so pointerup still fires if the finger is released
+              // outside the canvas — otherwise `active` stays stuck true and
+              // tap-to-play silently stops working.
+              e.currentTarget.setPointerCapture?.(e.pointerId);
               dragRef.current = { active: true, x: e.clientX, y: e.clientY, moved: false };
             }}
             onPointerMove={(e) => {
@@ -171,6 +205,9 @@ export default function MusicGalaxyScreen() {
               const wasTap = !dragRef.current.moved;
               dragRef.current.active = false;
               if (wasTap) handleCanvasClick(e.clientX, e.clientY);
+            }}
+            onPointerCancel={() => {
+              dragRef.current.active = false;
             }}
             className="h-full w-full cursor-grab touch-none active:cursor-grabbing"
           />

@@ -205,7 +205,15 @@ export default function LibraryScreen({
             plTracks.map((tr, idx) => (
               <div
                 key={tr.songId}
+                role="button"
+                tabIndex={0}
                 onClick={() => void playQueue(plTracks, idx)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    void playQueue(plTracks, idx);
+                  }
+                }}
                 className="mf-glass flex cursor-pointer items-center gap-3 rounded-2xl p-2.5 transition hover:bg-white/10"
               >
                 {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -369,7 +377,15 @@ export default function LibraryScreen({
               return (
                 <div
                   key={tr.songId}
+                  role="button"
+                  tabIndex={0}
                   onClick={() => void playTrack(tr)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      void playTrack(tr);
+                    }
+                  }}
                   className={`mf-glass flex cursor-pointer items-center gap-3 rounded-2xl p-2.5 transition hover:bg-white/10 ${
                     active ? "ring-1 ring-[var(--mf-accent)]/50" : ""
                   }`}
@@ -389,6 +405,7 @@ export default function LibraryScreen({
                   </div>
                   <button
                     type="button"
+                    aria-label={liked ? `Remove ${tr.title} from favorites` : `Add ${tr.title} to favorites`}
                     onClick={(e) => {
                       e.stopPropagation();
                       void toggleFavorite(tr);
@@ -403,6 +420,7 @@ export default function LibraryScreen({
                   </button>
                   <button
                     type="button"
+                    aria-label={`More options for ${tr.title}`}
                     onClick={(e) => {
                       e.stopPropagation();
                       onOpenContextMenu(tr);

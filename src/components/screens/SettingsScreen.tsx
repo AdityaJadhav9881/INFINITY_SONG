@@ -58,17 +58,25 @@ export default function SettingsScreen() {
   };
 
   const handleExport = async () => {
-    const json = await exportBackup();
-    const blob = new Blob([json], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `infinity-stream-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-    pushNotification("Backup Exported", "Saved full library, playlists & history JSON.", "SUCCESS");
+    try {
+      const json = await exportBackup();
+      const blob = new Blob([json], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `infinity-stream-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      pushNotification("Backup Exported", "Saved full library, playlists & history JSON.", "SUCCESS");
+    } catch (err) {
+      pushNotification(
+        "Backup Export Failed",
+        err instanceof Error ? err.message : "Could not export library backup.",
+        "ERROR",
+      );
+    }
   };
 
   const handleSaveFirebaseJson = (e: React.FormEvent) => {
@@ -131,7 +139,7 @@ export default function SettingsScreen() {
             <div className="rounded-2xl bg-white/5 p-2.5">
               <p className="text-[10px] text-[var(--mf-text-tertiary)] uppercase">Active Client</p>
               <p className="mt-0.5 text-xs font-extrabold text-emerald-400">
-                {diagnostics?.activeClient || "IOS"}
+                {diagnostics?.activeClient || "VISIONOS"}
               </p>
             </div>
             <div className="rounded-2xl bg-white/5 p-2.5">
@@ -143,7 +151,7 @@ export default function SettingsScreen() {
             <div className="rounded-2xl bg-white/5 p-2.5">
               <p className="text-[10px] text-[var(--mf-text-tertiary)] uppercase">YouTube.js</p>
               <p className="mt-0.5 truncate text-xs font-bold">
-                {diagnostics?.youtubeJsVersion || "16.0.1"}
+                {diagnostics?.youtubeJsVersion || "18.3.0"}
               </p>
             </div>
             <div className="rounded-2xl bg-white/5 p-2.5">
@@ -231,14 +239,15 @@ export default function SettingsScreen() {
               </p>
             </div>
             <select
+              aria-label="Stream and download audio quality"
               value={preferences.audioQuality}
               onChange={(e) => void updatePreferences({ audioQuality: e.target.value as AudioQuality })}
               className="rounded-xl border border-[var(--mf-border)] bg-[var(--mf-dialog)] px-3 py-1.5 text-xs font-bold outline-none"
             >
-              <option value="Low">Low</option>
-              <option value="Medium">Medium</option>
-              <option value="High">High</option>
-              <option value="Lossless">Best / Opus</option>
+              <option value="Low">Low (~50k Data Saver)</option>
+              <option value="Medium">Medium (128k AAC)</option>
+              <option value="High">High (160k Clarity)</option>
+              <option value="Lossless">Lossless (320k Studio AAC)</option>
             </select>
           </div>
 
