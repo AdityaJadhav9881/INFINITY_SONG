@@ -94,6 +94,10 @@ export function normalizeVideoId(raw: string): string {
   return m?.[1] ?? "";
 }
 
+function getYouTubeCookieHeader(): string {
+  return (process.env.YOUTUBE_COOKIE || process.env.YT_COOKIE || "").trim();
+}
+
 async function getInnertube(forceRecreate = false): Promise<Innertube> {
   ensureInnertubeShim();
   if (forceRecreate) {
@@ -101,9 +105,11 @@ async function getInnertube(forceRecreate = false): Promise<Innertube> {
     state.creating = null;
   }
   if (state.innertube) return state.innertube;
+  const cookie = getYouTubeCookieHeader();
   if (!state.creating) {
     state.creating = Innertube.create({
       generate_session_locally: true,
+      ...(cookie ? { cookie } : {}),
       ...(state.visitorData ? { visitor_data: state.visitorData } : {}),
     })
       .then((yt) => {
@@ -271,6 +277,7 @@ async function resolveViaVisionOS(
   const { visitorData, apiKey } = await ensureVisitorContext(forceRefreshVisitor);
   if (!visitorData || !apiKey) return null;
 
+  const cookie = getYouTubeCookieHeader();
   const res = await fetch(
     `https://www.youtube.com/youtubei/v1/player?key=${encodeURIComponent(apiKey)}&prettyPrint=false`,
     {
@@ -282,6 +289,7 @@ async function resolveViaVisionOS(
         "X-YouTube-Client-Version": "1.02",
         "X-Goog-Visitor-Id": visitorData,
         Origin: "https://www.youtube.com",
+        ...(cookie ? { Cookie: cookie } : {}),
       },
       body: JSON.stringify({
         videoId,
@@ -449,6 +457,35 @@ export async function resolveAudioStream(
   const cached = state.streamCache.get(cacheKey);
   if (cached && cached.expiresAtMs > Date.now() + 60_000) {
     return cached;
+  }
+
+  // Optional Tier 0: Self-hosted residential extractor relay (when configured)
+  const relayBase = (process.env.INFINITY_EXTRACTOR_URL || "").trim().replace(/\/+$/, "");
+  if (relayBase) {
+    try {
+      const relayUrl = `${relayBase}/api/stream/${encodeURIComponent(videoId)}?quality=${encodeURIComponent(quality)}`;
+      const probe = await fetch(relayUrl, {
+        method: "HEAD",
+        signal: AbortSignal.timeout(6_000),
+      });
+      if (probe.ok) {
+        const entry: CachedStream = {
+          url: relayUrl,
+          mimeType: (probe.headers.get("content-type") || "audio/mp4").split(";")[0].trim(),
+          itag: quality === "Lossless" ? 251 : 140,
+          contentLength: Number(probe.headers.get("content-length") || -1),
+          expiresAtMs: Date.now() + 3 * 3600_000,
+          clientUsed: "RESIDENTIAL_RELAY",
+          userAgent: WEB_UA,
+        };
+        state.activeClient = entry.clientUsed;
+        state.resolvedCount += 1;
+        state.streamCache.set(cacheKey, entry);
+        return entry;
+      }
+    } catch {
+      // Fall through to direct YouTube extractors
+    }
   }
 
   // Tier 1: VISIONOS pure-Node exact videoId direct stream

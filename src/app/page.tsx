@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useMusic } from "@/context/MusicContext";
+import InstallPrompt from "@/components/InstallPrompt";
 import LoginScreen from "@/components/LoginScreen";
 import MainPlayerScreen from "@/components/MainPlayerScreen";
 import {
@@ -319,6 +320,10 @@ export default function InfinityStreamPage() {
           setPlayerExpanded(true);
         }}
       />
+
+      {!masterDisabled && !webControl.maintenanceMode && !updateRequired && !authBlocked && (
+        <InstallPrompt />
+      )}
 
       <MainPlayerScreen
         open={playerExpanded}
