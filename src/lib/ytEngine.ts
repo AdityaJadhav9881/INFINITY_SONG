@@ -1,4 +1,9 @@
-import { Innertube, Platform } from "youtubei.js";
+import { Innertube, Platform, type OAuth2Tokens } from "youtubei.js";
+import {
+  fetchMasterYoutubeOAuth,
+  syncMasterYoutubeOAuth,
+  type StoredYoutubeOAuth,
+} from "./masterBridge";
 import type {
   AlbumPageData,
   AlbumSummary,
@@ -98,13 +103,37 @@ function getYouTubeCookieHeader(): string {
   return (process.env.YOUTUBE_COOKIE || process.env.YT_COOKIE || "").trim();
 }
 
+async function resolveOAuthTokens(): Promise<OAuth2Tokens | null> {
+  const envRaw = (process.env.YOUTUBE_OAUTH_JSON || "").trim();
+  if (envRaw) {
+    try {
+      const parsed = JSON.parse(envRaw) as StoredYoutubeOAuth;
+      if (parsed.access_token && parsed.refresh_token && parsed.expiry_date) {
+        return parsed;
+      }
+    } catch {
+      // Fall back to Master OAuth store
+    }
+  }
+  const remote = await fetchMasterYoutubeOAuth();
+  return remote && remote.access_token && remote.refresh_token ? remote : null;
+}
+
 async function getInnertube(forceRecreate = false): Promise<Innertube> {
   ensureInnertubeShim();
   if (forceRecreate) {
     state.innertube = null;
     state.creating = null;
   }
-  if (state.innertube) return state.innertube;
+  if (state.innertube) {
+    if (!state.innertube.session.logged_in) {
+      const creds = await resolveOAuthTokens().catch(() => null);
+      if (creds) {
+        await state.innertube.session.signIn(creds).catch(() => {});
+      }
+    }
+    return state.innertube;
+  }
   const cookie = getYouTubeCookieHeader();
   if (!state.creating) {
     state.creating = Innertube.create({
@@ -112,7 +141,16 @@ async function getInnertube(forceRecreate = false): Promise<Innertube> {
       ...(cookie ? { cookie } : {}),
       ...(state.visitorData ? { visitor_data: state.visitorData } : {}),
     })
-      .then((yt) => {
+      .then(async (yt) => {
+        yt.session.on("update-credentials", ({ credentials }) => {
+          if (credentials?.access_token && credentials?.refresh_token) {
+            void syncMasterYoutubeOAuth(credentials as StoredYoutubeOAuth);
+          }
+        });
+        const creds = await resolveOAuthTokens().catch(() => null);
+        if (creds) {
+          await yt.session.signIn(creds).catch(() => {});
+        }
         state.innertube = yt;
         state.creating = null;
         return yt;
@@ -488,31 +526,30 @@ export async function resolveAudioStream(
     }
   }
 
-  // Tier 1: VISIONOS pure-Node exact videoId direct stream
-  try {
-    const vision = await resolveViaVisionOS(videoId, quality, false);
-    if (vision) {
-      state.activeClient = vision.clientUsed;
-      state.clientVersion = "1.02";
-      state.resolvedCount += 1;
-      state.streamCache.set(cacheKey, vision);
-      return vision;
+  const yt = await getInnertube(false);
+  const oauthActive = yt.session.logged_in;
+
+  // Tier 1: When unauthenticated, try fast VISIONOS first (~450ms on residential IPs).
+  // When TV OAuth2 is linked, authenticated TV client runs before unauth VISIONOS.
+  if (!oauthActive) {
+    try {
+      const vision = await resolveViaVisionOS(videoId, quality, false);
+      if (vision) {
+        state.activeClient = vision.clientUsed;
+        state.clientVersion = "1.02";
+        state.resolvedCount += 1;
+        state.streamCache.set(cacheKey, vision);
+        return vision;
+      }
+    } catch {
+      // Fall through to InnerTube multi-client rotation
     }
-  } catch {
-    // Fall through to InnerTube multi-client rotation
   }
 
-  // Tier 2: InnerTube multi-client rotation (exact videoId)
-  const yt = await getInnertube(false);
-  const clientsToTry = [
-    "IOS",
-    "ANDROID_VR",
-    "YTMUSIC_ANDROID",
-    "TV",
-    "WEB_EMBEDDED",
-    "YTMUSIC",
-    "WEB",
-  ] as const;
+  // Tier 2: InnerTube multi-client rotation (TV OAuth prioritized when linked)
+  const clientsToTry = oauthActive
+    ? (["TV", "TV_EMBEDDED", "IOS", "ANDROID_VR", "YTMUSIC_ANDROID", "WEB_EMBEDDED", "YTMUSIC", "WEB"] as const)
+    : (["IOS", "ANDROID_VR", "YTMUSIC_ANDROID", "TV", "WEB_EMBEDDED", "YTMUSIC", "WEB"] as const);
   let lastError = "No playable audio formats returned";
 
   for (const client of clientsToTry) {
@@ -561,7 +598,9 @@ export async function resolveAudioStream(
         const ua =
           client === "IOS"
             ? "com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)"
-            : WEB_UA;
+            : client === "TV" || client === "TV_EMBEDDED"
+              ? "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version"
+              : WEB_UA;
         const probeRange =
           Number(fmt.content_length ?? 0) > 1_100_000 ? "bytes=1048576-1049087" : "bytes=0-511";
         const probe = await fetch(resolvedUrl, {
@@ -582,16 +621,31 @@ export async function resolveAudioStream(
           contentLength: Number(fmt.content_length ?? -1),
           bitrate: Number(fmt.bitrate ?? 0) || undefined,
           expiresAtMs: expMs - 300_000,
-          clientUsed: client,
+          clientUsed: oauthActive && (client === "TV" || client === "TV_EMBEDDED") ? `${client}_OAUTH` : client,
           userAgent: ua,
         };
-        state.activeClient = client;
+        state.activeClient = entry.clientUsed;
         state.resolvedCount += 1;
         state.streamCache.set(cacheKey, entry);
         return entry;
       }
     } catch (err) {
       lastError = `${client}: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+
+  if (oauthActive) {
+    try {
+      const vision = await resolveViaVisionOS(videoId, quality, false);
+      if (vision) {
+        state.activeClient = vision.clientUsed;
+        state.clientVersion = "1.02";
+        state.resolvedCount += 1;
+        state.streamCache.set(cacheKey, vision);
+        return vision;
+      }
+    } catch {
+      // Fall through to yt-dlp
     }
   }
 

@@ -40,9 +40,19 @@ interface MasterCache {
   connected: boolean;
 }
 
+export interface StoredYoutubeOAuth {
+  access_token: string;
+  refresh_token: string;
+  expiry_date: string;
+  token_type?: string;
+  scope?: string;
+  client?: { client_id: string; client_secret: string };
+}
+
 const gBridge = globalThis as typeof globalThis & {
   __infinityMasterControlCache?: MasterCache;
   __infinityFirebaseCerts?: { certs: Record<string, string>; expMs: number };
+  __infinityYtOauthCache?: { creds: StoredYoutubeOAuth | null; fetchedAtMs: number };
 };
 
 export function getMasterConfig(): { url: string; apiKey: string; configured: boolean } {
@@ -244,4 +254,53 @@ export function isSameOriginWebRequest(req: Request): boolean {
     }
   }
   return Boolean(host);
+}
+
+export async function fetchMasterYoutubeOAuth(
+  forceRefresh = false,
+): Promise<StoredYoutubeOAuth | null> {
+  const cached = gBridge.__infinityYtOauthCache;
+  if (!forceRefresh && cached && Date.now() - cached.fetchedAtMs < 60_000) {
+    return cached.creds;
+  }
+  const cfg = getMasterConfig();
+  if (!cfg.configured) return null;
+  try {
+    const res = await fetch(`${cfg.url}/api/web/oauth`, {
+      method: "GET",
+      headers: { "X-API-Key": cfg.apiKey },
+      cache: "no-store",
+      signal: AbortSignal.timeout(4_500),
+    });
+    if (!res.ok) return cached?.creds ?? null;
+    const data = (await res.json()) as { ok?: boolean; credentials?: StoredYoutubeOAuth | null };
+    const creds =
+      data.credentials?.access_token && data.credentials?.refresh_token
+        ? data.credentials
+        : null;
+    gBridge.__infinityYtOauthCache = { creds, fetchedAtMs: Date.now() };
+    return creds;
+  } catch {
+    return cached?.creds ?? null;
+  }
+}
+
+export async function syncMasterYoutubeOAuth(creds: StoredYoutubeOAuth): Promise<void> {
+  gBridge.__infinityYtOauthCache = { creds, fetchedAtMs: Date.now() };
+  const cfg = getMasterConfig();
+  if (!cfg.configured) return;
+  try {
+    await fetch(`${cfg.url}/api/web/oauth`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-API-Key": cfg.apiKey,
+      },
+      body: JSON.stringify({ action: "refresh_sync", credentials: creds }),
+      cache: "no-store",
+      signal: AbortSignal.timeout(5_000),
+    });
+  } catch {
+    // Non-fatal sync error; next refresh will retry
+  }
 }
