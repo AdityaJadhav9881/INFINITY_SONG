@@ -53,6 +53,7 @@ const gBridge = globalThis as typeof globalThis & {
   __infinityMasterControlCache?: MasterCache;
   __infinityFirebaseCerts?: { certs: Record<string, string>; expMs: number };
   __infinityYtOauthCache?: { creds: StoredYoutubeOAuth | null; fetchedAtMs: number };
+  __infinityMasterRelayCache?: { url: string | null; fetchedAtMs: number };
 };
 
 export function getMasterConfig(): { url: string; apiKey: string; configured: boolean } {
@@ -302,5 +303,60 @@ export async function syncMasterYoutubeOAuth(creds: StoredYoutubeOAuth): Promise
     });
   } catch {
     // Non-fatal sync error; next refresh will retry
+  }
+}
+
+export function isSafePublicHttpsRelayUrl(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  if (!trimmed || trimmed.length > 260) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:") return null;
+    if (parsed.username || parsed.password) return null;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      !host ||
+      !host.includes(".") ||
+      host === "localhost" ||
+      host.endsWith(".localhost") ||
+      host.endsWith(".local") ||
+      host.endsWith(".internal") ||
+      /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) ||
+      host.startsWith("[")
+    ) {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+export function invalidateMasterRelayCache(): void {
+  gBridge.__infinityMasterRelayCache = undefined;
+}
+
+export async function fetchMasterRelayUrl(forceRefresh = false): Promise<string | null> {
+  const cached = gBridge.__infinityMasterRelayCache;
+  if (!forceRefresh && cached && Date.now() - cached.fetchedAtMs < 15_000) {
+    return cached.url;
+  }
+  const cfg = getMasterConfig();
+  if (!cfg.configured) return null;
+  try {
+    const res = await fetch(`${cfg.url}/api/web/relay`, {
+      method: "GET",
+      headers: { "X-API-Key": cfg.apiKey },
+      cache: "no-store",
+      signal: AbortSignal.timeout(4_000),
+    });
+    if (!res.ok) return cached?.url ?? null;
+    const data = (await res.json()) as { ok?: boolean; relayUrl?: unknown };
+    const safeUrl = isSafePublicHttpsRelayUrl(data.relayUrl);
+    gBridge.__infinityMasterRelayCache = { url: safeUrl, fetchedAtMs: Date.now() };
+    return safeUrl;
+  } catch {
+    return cached?.url ?? null;
   }
 }

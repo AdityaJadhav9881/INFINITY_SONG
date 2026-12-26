@@ -1,6 +1,8 @@
 import { Innertube, Platform, type OAuth2Tokens } from "youtubei.js";
 import {
+  fetchMasterRelayUrl,
   fetchMasterYoutubeOAuth,
+  invalidateMasterRelayCache,
   syncMasterYoutubeOAuth,
   type StoredYoutubeOAuth,
 } from "./masterBridge";
@@ -759,10 +761,13 @@ export async function resolveAudioStream(
     return cached;
   }
 
-  // Optional Tier 0: Self-hosted residential extractor relay (when configured)
-  const relayBase = (process.env.INFINITY_EXTRACTOR_URL || "").trim().replace(/\/+$/, "");
+  // Optional Tier 0: Self-hosted residential extractor relay (Master auto-sync first, env fallback)
+  const masterRelay = await fetchMasterRelayUrl();
+  const envRelay = (process.env.INFINITY_EXTRACTOR_URL || "").trim().replace(/\/+$/, "");
+  const relayCandidates = Array.from(new Set([masterRelay, envRelay].filter(Boolean))) as string[];
   const relaySecret = (process.env.INFINITY_EXTRACTOR_SECRET || "").trim();
-  if (relayBase) {
+
+  for (const relayBase of relayCandidates) {
     try {
       const relayUrl = `${relayBase}/api/stream/${encodeURIComponent(videoId)}?quality=${encodeURIComponent(quality)}`;
       const relayHeaders: Record<string, string> = relaySecret
@@ -789,8 +794,9 @@ export async function resolveAudioStream(
         state.streamCache.set(cacheKey, entry);
         return entry;
       }
+      if (relayBase === masterRelay) invalidateMasterRelayCache();
     } catch {
-      // Fall through cleanly if phone relay is offline
+      if (relayBase === masterRelay) invalidateMasterRelayCache();
     }
   }
 
