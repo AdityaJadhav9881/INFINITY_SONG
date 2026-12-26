@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # Infinity Stream — One-Command Termux Phone Relay + Permanent Auto-Sync Tunnel
-# Starts local node relay (127.0.0.1:8787) + cloudflared in one tab and
-# automatically registers the live HTTPS URL with Infinity Master so you never
-# have to edit Vercel Environment Variables again.
+# Starts local node relay (127.0.0.1:8787) + cloudflared in one tab, verifies DNS
+# + tunnel health, and auto-registers the live HTTPS URL with Infinity Master.
 
-set -euo pipefail
+set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE="${HOME}/.infinity-relay.env"
@@ -30,7 +29,7 @@ if [ -z "${MASTER_URL:-}" ]; then
 fi
 
 if [ -z "${MASTER_API_KEY:-}" ]; then
-  printf "Enter your INFINITY_MASTER_API_KEY (for automatic permanent URL sync): "
+  printf "Enter your INFINITY_MASTER_API_KEY (MOBILE_API_KEY from Infinity Master): "
   read -rs MASTER_API_KEY
   echo ""
   if [ -z "$MASTER_API_KEY" ]; then
@@ -38,6 +37,14 @@ if [ -z "${MASTER_API_KEY:-}" ]; then
     exit 1
   fi
 fi
+
+# Strip accidental CR/whitespace/surrounding quotes from pasted values
+RELAY_SECRET="${RELAY_SECRET//$'\r'/}"
+MASTER_API_KEY="${MASTER_API_KEY//$'\r'/}"
+MASTER_API_KEY="${MASTER_API_KEY#\"}"
+MASTER_API_KEY="${MASTER_API_KEY%\"}"
+RELAY_SECRET="${RELAY_SECRET#\"}"
+RELAY_SECRET="${RELAY_SECRET%\"}"
 
 # Persist config safely (owner-only read/write) so future runs need zero typing
 umask 077
@@ -60,28 +67,63 @@ fi
 
 RELAY_PID=""
 CF_PID=""
+LOG_PIPE=""
 
 cleanup() {
   echo ""
   echo "[Infinity Relay] Shutting down..."
   [ -n "$CF_PID" ] && kill "$CF_PID" 2>/dev/null || true
   [ -n "$RELAY_PID" ] && kill "$RELAY_PID" 2>/dev/null || true
+  [ -n "$LOG_PIPE" ] && rm -f "$LOG_PIPE" 2>/dev/null || true
   if command -v termux-wake-unlock >/dev/null 2>&1; then
     termux-wake-unlock || true
   fi
 }
 trap cleanup EXIT INT TERM
 
+ensure_local_relay() {
+  if [ -n "$RELAY_PID" ] && kill -0 "$RELAY_PID" 2>/dev/null; then
+    return 0
+  fi
+  node "${SCRIPT_DIR}/relay.mjs" &
+  RELAY_PID=$!
+  sleep 1
+  if ! kill -0 "$RELAY_PID" 2>/dev/null; then
+    echo "[Infinity Relay] Error: relay.mjs failed to start."
+    return 1
+  fi
+  return 0
+}
+
 sync_url_to_master() {
   local target_url="$1"
   local mode="${2:-quick_tunnel_auto}"
+
+  # Wait up to 20s until public DNS + Cloudflare edge reach our local relay (/health returns 401/200)
+  local ready=0
+  local i=0
+  while [ "$i" -lt 10 ]; do
+    local probe_code
+    probe_code="$(curl -sS -o /dev/null -w "%{http_code}" --max-time 4 "${target_url%/}/health" 2>/dev/null || echo "000")"
+    if [ "$probe_code" = "401" ] || [ "$probe_code" = "200" ]; then
+      ready=1
+      break
+    fi
+    i=$((i + 1))
+    sleep 2
+  done
+
+  if [ "$ready" -ne 1 ]; then
+    echo "[Infinity Relay] Warning: ${target_url} not reachable yet after 20s; syncing anyway..."
+  fi
+
   local cfg_file
   cfg_file="$(mktemp)"
   chmod 600 "$cfg_file"
   printf 'header = "X-API-Key: %s"\nheader = "Content-Type: application/json"\n' "$MASTER_API_KEY" > "$cfg_file"
   local resp
   resp="$(curl -sS -K "$cfg_file" -w "\n%{http_code}" -X POST "${MASTER_URL%/}/api/web/relay" \
-    -d "{\"relayUrl\":\"${target_url}\",\"mode\":\"${mode}\"}" || true)"
+    -d "{\"relayUrl\":\"${target_url}\",\"mode\":\"${mode}\"}" 2>/dev/null || echo -e "\n000")"
   rm -f "$cfg_file"
   local code="${resp##*$'\n'}"
   if [ "$code" = "200" ]; then
@@ -91,33 +133,28 @@ sync_url_to_master() {
   fi
 }
 
-# 1. Start local node relay (127.0.0.1-only)
-node "${SCRIPT_DIR}/relay.mjs" &
-RELAY_PID=$!
-sleep 1
-
-# Keep relay alive cleanly
-if ! kill -0 "$RELAY_PID" 2>/dev/null; then
-  echo "[Infinity Relay] Error: relay.mjs failed to start."
+if ! ensure_local_relay; then
   exit 1
 fi
 
-# 2. Optional True Static Mode: Named Cloudflare Tunnel (when user provides TUNNEL_TOKEN)
+# Optional True Static Mode: Named Cloudflare Tunnel (when user provides TUNNEL_TOKEN)
 if [ -n "${TUNNEL_TOKEN:-}" ]; then
   if [ -n "${STATIC_RELAY_URL:-}" ]; then
-    sync_url_to_master "$STATIC_RELAY_URL" "named_static"
+    sync_url_to_master "$STATIC_RELAY_URL" "named_static" &
   fi
   echo "[Infinity Relay] Starting Named Cloudflare Tunnel (static permanent domain)..."
   while true; do
+    ensure_local_relay || true
     cloudflared tunnel --no-autoupdate run --protocol http2 --token "$TUNNEL_TOKEN" || true
     echo "[Infinity Relay] Named tunnel reconnecting in 3s..."
     sleep 3
   done
 fi
 
-# 3. Default Zero-Domain Permanent Auto-Sync Mode (TryCloudflare + auto-register)
+# Default Zero-Domain Permanent Auto-Sync Mode (TryCloudflare + auto-register)
 echo "[Infinity Relay] Starting Auto-Sync Tunnel (no domain needed)..."
 while true; do
+  ensure_local_relay || true
   LOG_PIPE="$(mktemp -u)"
   mkfifo "$LOG_PIPE"
   cloudflared tunnel --no-autoupdate --protocol http2 --url "http://127.0.0.1:${RELAY_PORT}" >"$LOG_PIPE" 2>&1 &
@@ -129,14 +166,15 @@ while true; do
     if [ -z "$TUNNEL_URL" ]; then
       if [[ "$line" =~ (https://[a-z0-9-]+\.trycloudflare\.com) ]]; then
         TUNNEL_URL="${BASH_REMATCH[1]}"
-        echo "[Infinity Relay] Waiting 3s for edge registration, then syncing to Infinity Master..."
-        (sleep 3 && sync_url_to_master "$TUNNEL_URL" "quick_tunnel_auto") &
+        echo "[Infinity Relay] Verifying tunnel edge & DNS, then syncing to Infinity Master..."
+        sync_url_to_master "$TUNNEL_URL" "quick_tunnel_auto" &
       fi
     fi
   done < "$LOG_PIPE"
 
-  wait "$CF_PID" || true
-  rm -f "$LOG_PIPE"
-  echo "[Infinity Relay] Tunnel dropped (Wi-Fi/network switch?); restarting in 3s..."
+  wait "$CF_PID" 2>/dev/null || true
+  rm -f "$LOG_PIPE" 2>/dev/null || true
+  LOG_PIPE=""
+  echo "[Infinity Relay] Tunnel dropped; restarting in 3s..."
   sleep 3
 done
