@@ -56,9 +56,11 @@ async function proxyAudioRequest(req: NextRequest, videoId: string) {
     try {
       const res = await fetch(info.url, { headers: hdrs, signal: ac.signal });
       clearTimeout(connectTimer);
+      req.signal.removeEventListener("abort", onReqAbort);
       return res;
     } catch (err) {
       clearTimeout(connectTimer);
+      req.signal.removeEventListener("abort", onReqAbort);
       throw err;
     }
   };
@@ -73,8 +75,14 @@ async function proxyAudioRequest(req: NextRequest, videoId: string) {
   }
 
   if (!upstream.ok && upstream.status !== 206) {
+    const upDetail = await upstream.text().catch(() => "");
     return NextResponse.json(
-      { ok: false, error: `Upstream audio returned HTTP ${upstream.status}` },
+      {
+        ok: false,
+        error: upDetail
+          ? `Upstream audio returned HTTP ${upstream.status}: ${upDetail.slice(0, 140)}`
+          : `Upstream audio returned HTTP ${upstream.status}`,
+      },
       { status: 502 },
     );
   }
