@@ -3,7 +3,6 @@
 import { useState } from "react";
 import { Loader2, Lock, Mail, Sparkles, User as UserIcon } from "lucide-react";
 import { useMusic } from "@/context/MusicContext";
-import { saveCustomFirebaseConfig } from "@/lib/firebaseSync";
 
 export default function LoginScreen() {
   const {
@@ -13,7 +12,6 @@ export default function LoginScreen() {
     signInWithEmail,
     signUpWithEmail,
     sendPasswordReset,
-    pushNotification,
   } = useMusic();
 
   const [mode, setMode] = useState<"signin" | "signup" | "reset">("signin");
@@ -23,9 +21,6 @@ export default function LoginScreen() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-
-  const [showFbSetup, setShowFbSetup] = useState(!firebaseConfigured);
-  const [fbDraft, setFbDraft] = useState("");
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -62,22 +57,6 @@ export default function LoginScreen() {
       setError(err instanceof Error ? err.message : "Google Sign-In failed");
     } finally {
       setBusy(false);
-    }
-  };
-
-  const handleSaveFirebase = (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    try {
-      const parsed = JSON.parse(fbDraft) as Record<string, string>;
-      if (!parsed.apiKey || !parsed.projectId) {
-        throw new Error("Firebase config must include apiKey and projectId.");
-      }
-      saveCustomFirebaseConfig(parsed);
-      pushNotification("Firebase Saved", "Reloading authentication portal…", "SUCCESS");
-      window.location.reload();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Invalid Firebase JSON config");
     }
   };
 
@@ -120,32 +99,11 @@ export default function LoginScreen() {
         )}
 
         {!firebaseConfigured ? (
-          <div className="mt-5 space-y-3">
-            <div className="rounded-2xl border border-amber-500/35 bg-amber-500/10 p-3.5 text-xs text-[var(--mf-text-secondary)]">
-              <p className="font-bold text-amber-400">Connect Firebase Auth to unlock login</p>
-              <p className="mt-1">
-                Add <code className="font-mono">NEXT_PUBLIC_FIREBASE_*</code> env vars in Vercel, or
-                paste your Firebase Web App config JSON below once.
-              </p>
-            </div>
-            {showFbSetup && (
-              <form onSubmit={handleSaveFirebase} className="space-y-3">
-                <textarea
-                  rows={5}
-                  value={fbDraft}
-                  onChange={(e) => setFbDraft(e.target.value)}
-                  placeholder='{"apiKey":"...","authDomain":"...","projectId":"...","appId":"..."}'
-                  className="w-full rounded-2xl border border-[var(--mf-border)] bg-white/5 p-3 font-mono text-xs outline-none focus:border-[var(--mf-accent)]"
-                  required
-                />
-                <button
-                  type="submit"
-                  className="w-full rounded-2xl bg-[var(--mf-accent)] py-2.5 text-xs font-extrabold text-white shadow-lg"
-                >
-                  Save Firebase Config & Enable Login
-                </button>
-              </form>
-            )}
+          <div className="mt-5 rounded-2xl border border-amber-500/35 bg-amber-500/10 p-3.5 text-center text-xs text-[var(--mf-text-secondary)]">
+            <p className="font-bold text-amber-400">Authentication Unavailable</p>
+            <p className="mt-1">
+              Sign-in is not configured on this server yet. Please contact the administrator.
+            </p>
           </div>
         ) : (
           <div className="mt-5 space-y-4">
@@ -255,7 +213,7 @@ export default function LoginScreen() {
               </button>
             </form>
 
-            <div className="flex items-center justify-between text-[11px] text-[var(--mf-text-secondary)]">
+            <div className="flex items-center justify-center text-[11px] text-[var(--mf-text-secondary)]">
               <button
                 type="button"
                 onClick={() => setMode(mode === "reset" ? "signin" : "reset")}
@@ -263,32 +221,7 @@ export default function LoginScreen() {
               >
                 {mode === "reset" ? "Back to Sign In" : "Forgot password?"}
               </button>
-              <button
-                type="button"
-                onClick={() => setShowFbSetup((v) => !v)}
-                className="hover:text-[var(--mf-accent)]"
-              >
-                {showFbSetup ? "Hide Firebase Setup" : "Switch Firebase Config"}
-              </button>
             </div>
-
-            {showFbSetup && (
-              <form onSubmit={handleSaveFirebase} className="space-y-2 rounded-2xl border border-[var(--mf-border)] bg-white/5 p-3">
-                <textarea
-                  rows={3}
-                  value={fbDraft}
-                  onChange={(e) => setFbDraft(e.target.value)}
-                  placeholder='{"apiKey":"...","authDomain":"...","projectId":"..."}'
-                  className="w-full rounded-xl border border-[var(--mf-border)] bg-black/30 p-2 font-mono text-[11px] outline-none"
-                />
-                <button
-                  type="submit"
-                  className="rounded-xl bg-[var(--mf-accent)] px-3 py-1.5 text-[11px] font-bold text-white"
-                >
-                  Apply Firebase Config
-                </button>
-              </form>
-            )}
           </div>
         )}
       </div>
