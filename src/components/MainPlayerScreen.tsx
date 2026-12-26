@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { useMusic } from "@/context/MusicContext";
 import { extractArtworkColors, type DynamicArtworkTheme } from "@/lib/artworkColors";
+import { cleanRichText } from "@/lib/textFormat";
 import type { LyricsPayload } from "@/lib/types";
 
 function formatMs(ms: number): string {
@@ -356,7 +357,7 @@ export default function MainPlayerScreen({
                 largeDesktop ? "text-sm xl:text-base" : "text-xs leading-6"
               }`}
             >
-              {currentTrack.description}
+              {cleanRichText(currentTrack.description)}
             </p>
           ) : (
             <p className="py-8 text-center text-sm text-white/55">

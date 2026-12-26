@@ -1309,61 +1309,82 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
         const activeQuality = webControlRef.current.forceAudioQuality
           ? webControlRef.current.audioQuality
           : prefsRef.current.audioQuality;
-        const res = await fetch(buildStreamUrl(track, activeQuality));
-        if (!res.ok || !res.body) {
-          const errJson = (await res.json().catch(() => null)) as { error?: string } | null;
-          const detail = errJson?.error || `HTTP ${res.status}`;
-          throw new Error(
-            /LOGIN_REQUIRED|bot/i.test(detail)
-              ? "Stream blocked by YouTube anti-bot — link YouTube TV OAuth2 in Infinity Master (/web) to enable offline downloads."
-              : detail,
-          );
-        }
 
-        const total = Number(res.headers.get("content-length") || 0);
-        const mimeType = res.headers.get("content-type") || "audio/mp4";
-        const reader = res.body.getReader();
-        const chunks: BlobPart[] = [];
-        let downloaded = 0;
-        let lastTick = performance.now();
-        let lastBytes = 0;
-        let speedBps = 0;
+        const attemptDownload = async (q: AudioQuality) => {
+          const res = await fetch(buildStreamUrl(track, q));
+          if (!res.ok || !res.body) {
+            const errJson = (await res.json().catch(() => null)) as { error?: string } | null;
+            const detail = errJson?.error || `HTTP ${res.status}`;
+            throw new Error(
+              /LOGIN_REQUIRED|bot/i.test(detail)
+                ? "Stream blocked by YouTube anti-bot — keep your Termux phone relay active (or link OAuth2 in Master)."
+                : detail,
+            );
+          }
 
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (value) {
-            chunks.push(new Uint8Array(value));
-            downloaded += value.byteLength;
-            const now = performance.now();
-            if (now - lastTick >= 400) {
-              speedBps = Math.round(((downloaded - lastBytes) * 1000) / (now - lastTick));
-              lastTick = now;
-              lastBytes = downloaded;
-              setDownloadJobs((prev) => ({
-                ...prev,
-                [track.songId]: {
-                  ...prev[track.songId],
-                  progress: total > 0 ? downloaded / total : 0.4,
-                  downloadedBytes: downloaded,
-                  totalBytes: total,
-                  speedBps,
-                },
-              }));
+          const total = Number(res.headers.get("content-length") || 0);
+          const mimeType = res.headers.get("content-type") || "audio/mp4";
+          const reader = res.body.getReader();
+          const chunks: BlobPart[] = [];
+          let downloaded = 0;
+          let lastTick = performance.now();
+          let lastBytes = 0;
+          let speedBps = 0;
+
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) {
+              chunks.push(new Uint8Array(value));
+              downloaded += value.byteLength;
+              const now = performance.now();
+              if (now - lastTick >= 400) {
+                speedBps = Math.round(((downloaded - lastBytes) * 1000) / (now - lastTick));
+                lastTick = now;
+                lastBytes = downloaded;
+                setDownloadJobs((prev) => ({
+                  ...prev,
+                  [track.songId]: {
+                    ...prev[track.songId],
+                    progress: total > 0 ? downloaded / total : 0.4,
+                    downloadedBytes: downloaded,
+                    totalBytes: total,
+                    speedBps,
+                  },
+                }));
+              }
             }
           }
+
+          if (downloaded === 0 || (total > 0 && downloaded < total * 0.95)) {
+            throw new Error("Download interrupted before full audio arrived");
+          }
+          return { chunks, mimeType, downloaded };
+        };
+
+        let result: { chunks: BlobPart[]; mimeType: string; downloaded: number };
+        let usedQuality = activeQuality;
+        try {
+          result = await attemptDownload(activeQuality);
+        } catch (firstErr) {
+          if (track.streamUrl || activeQuality === "Medium" || activeQuality === "Low") {
+            throw firstErr;
+          }
+          // Fall back once to faster M4A (itag 140) if heavy Lossless/High stream timed out
+          usedQuality = "Medium";
+          result = await attemptDownload("Medium");
         }
 
-        const blob = new Blob(chunks, { type: mimeType });
+        const blob = new Blob(result.chunks, { type: result.mimeType });
         const meta: OfflineTrackMeta = {
           songId: track.songId,
           title: track.title,
           artist: track.artist,
           artworkUrl: track.artworkUrl,
           sizeBytes: blob.size,
-          mimeType,
+          mimeType: result.mimeType,
           downloadedAt: Date.now(),
-          quality: activeQuality,
+          quality: usedQuality,
         };
         await dbStore.saveOfflineTrack(meta, blob);
         await dbStore.upsertTrack(track);

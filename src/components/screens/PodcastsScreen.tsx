@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { useMusic } from "@/context/MusicContext";
+import { cleanRichText } from "@/lib/textFormat";
 import type { PodcastEpisode, PodcastShow } from "@/lib/types";
 
 const PODCAST_CATEGORIES = [
@@ -330,7 +331,7 @@ export default function PodcastsScreen({
               </p>
               {activeShow.description && (
                 <p className="line-clamp-3 max-w-2xl text-xs leading-relaxed text-white/70">
-                  {activeShow.description}
+                  {cleanRichText(activeShow.description)}
                 </p>
               )}
               <div className="flex flex-wrap items-center gap-2.5 pt-1">
@@ -471,7 +472,7 @@ export default function PodcastsScreen({
 
                         {ep.description && (
                           <p className="mt-1.5 line-clamp-2 text-[11px] leading-relaxed text-[var(--mf-text-secondary)]">
-                            {ep.description}
+                            {cleanRichText(ep.description)}
                           </p>
                         )}
 

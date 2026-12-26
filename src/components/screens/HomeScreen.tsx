@@ -36,8 +36,9 @@ const MIX_CARDS = [
     id: "daily",
     title: "Daily Mix",
     subtitle: "Made for your Indian taste",
-    glow: "rgba(124, 108, 255, 0.42)",
-    accent: "#a78bfa",
+    glow: "rgba(124, 108, 255, 0.48)",
+    iconBg: "from-violet-500/40 via-indigo-500/30 to-purple-500/20",
+    accent: "#c4b5fd",
     badge: "Personal",
     icon: Sparkles,
     query: "",
@@ -47,8 +48,9 @@ const MIX_CARDS = [
     id: "focus",
     title: "Focus Mix",
     subtitle: "Hindi lo-fi & acoustic",
-    glow: "rgba(34, 211, 238, 0.36)",
-    accent: "#22d3ee",
+    glow: "rgba(34, 211, 238, 0.42)",
+    iconBg: "from-cyan-500/40 via-sky-500/30 to-teal-500/20",
+    accent: "#67e8f9",
     badge: "Flow",
     icon: Headphones,
     query: "Hindi lofi chill Bollywood instrumental acoustic",
@@ -58,8 +60,9 @@ const MIX_CARDS = [
     id: "workout",
     title: "Workout Mix",
     subtitle: "Punjabi & Bollywood pump",
-    glow: "rgba(249, 115, 22, 0.40)",
-    accent: "#fb923c",
+    glow: "rgba(249, 115, 22, 0.46)",
+    iconBg: "from-orange-500/40 via-rose-500/30 to-amber-500/20",
+    accent: "#fdba74",
     badge: "Energy",
     icon: Flame,
     query: "Punjabi workout gym Bollywood energetic hits",
@@ -69,8 +72,9 @@ const MIX_CARDS = [
     id: "chill",
     title: "Chill Evening",
     subtitle: "Indian indie & soulful Hindi",
-    glow: "rgba(217, 70, 239, 0.36)",
-    accent: "#e879f9",
+    glow: "rgba(217, 70, 239, 0.42)",
+    iconBg: "from-fuchsia-500/40 via-purple-500/30 to-pink-500/20",
+    accent: "#f0abfc",
     badge: "Mellow",
     icon: Moon,
     query: "Indian indie acoustic Hindi soulful songs",
@@ -80,8 +84,9 @@ const MIX_CARDS = [
     id: "night",
     title: "Night Drive",
     subtitle: "Late night Hindi romantic",
-    glow: "rgba(99, 102, 241, 0.42)",
-    accent: "#818cf8",
+    glow: "rgba(99, 102, 241, 0.48)",
+    iconBg: "from-indigo-500/40 via-blue-500/30 to-violet-500/20",
+    accent: "#a5b4fc",
     badge: "Nocturne",
     icon: Compass,
     query: "Hindi late night drive Bollywood romantic slowed",
@@ -704,49 +709,66 @@ export default function HomeScreen({
                 key={mix.id}
                 type="button"
                 onClick={() => void handleMixClick(mix)}
-                className="mf-always-dark group relative flex h-44 w-40 shrink-0 flex-col justify-between overflow-hidden rounded-3xl border border-white/15 bg-[#10111a] p-4 text-left text-white shadow-[0_20px_40px_-14px_rgba(0,0,0,0.7)] transition duration-200 hover:-translate-y-1 hover:border-white/30 active:scale-[0.98] md:w-auto lg:h-48"
+                className="mf-always-dark group relative flex h-44 w-40 shrink-0 flex-col justify-between overflow-hidden rounded-3xl border border-white/15 bg-[#0f1019] p-4 text-left text-white shadow-[0_20px_40px_-14px_rgba(0,0,0,0.75)] transition duration-200 hover:-translate-y-1 hover:border-white/30 active:scale-[0.98] md:w-auto lg:h-48"
                 style={{
-                  backgroundImage: `radial-gradient(circle at 18% 15%, ${mix.glow}, transparent 68%), radial-gradient(circle at 90% 95%, ${mix.glow}, transparent 60%)`,
+                  backgroundImage: `radial-gradient(circle at 16% 18%, ${mix.glow}, transparent 66%), radial-gradient(circle at 92% 96%, ${mix.glow}, transparent 58%)`,
                 }}
               >
-                {thumb && (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={thumb}
-                    alt=""
-                    aria-hidden="true"
-                    className="pointer-events-none absolute -top-2 -right-2 h-24 w-24 rounded-full object-cover opacity-25 blur-sm transition duration-300 group-hover:scale-110 group-hover:opacity-40"
-                  />
-                )}
                 <div
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-black/75 via-black/30 to-transparent"
+                  className="pointer-events-none absolute -right-8 -bottom-8 h-32 w-32 rounded-full border border-white/[0.06] transition duration-300 group-hover:scale-110"
+                />
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-black/80 via-black/35 to-transparent"
                 />
 
-                <div className="relative flex items-center justify-between">
+                <div className="relative flex items-start justify-between gap-2">
                   <div
-                    className="flex h-9 w-9 items-center justify-center rounded-2xl border border-white/20 bg-white/10 backdrop-blur-md"
-                    style={{ color: mix.accent }}
+                    className={`flex h-11 w-11 items-center justify-center rounded-2xl border border-white/25 bg-gradient-to-br ${mix.iconBg} backdrop-blur-md transition duration-200 group-hover:scale-105`}
+                    style={{
+                      color: mix.accent,
+                      boxShadow: `0 8px 24px -4px ${mix.glow}, inset 0 1px 0 rgba(255,255,255,0.35)`,
+                    }}
                   >
-                    <MixIcon className="h-4 w-4" />
+                    <MixIcon className="h-5 w-5" />
                   </div>
+
+                  {thumb && (
+                    <div className="relative h-12 w-12 shrink-0 rotate-6 overflow-hidden rounded-2xl border border-white/25 bg-white/5 shadow-xl transition duration-300 group-hover:rotate-0 group-hover:scale-105">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={thumb}
+                        alt=""
+                        aria-hidden="true"
+                        className="h-full w-full object-cover"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                <div className="relative flex items-end justify-between gap-2">
+                  <div className="min-w-0">
+                    <span
+                      className="inline-block rounded-full border border-white/10 bg-white/10 px-2 py-0.5 text-[9px] font-extrabold tracking-widest uppercase backdrop-blur-md"
+                      style={{ color: mix.accent }}
+                    >
+                      {mix.badge}
+                    </span>
+                    <p className="mt-1.5 truncate text-[15px] font-extrabold tracking-tight">
+                      {mix.title}
+                    </p>
+                    <p className="mt-0.5 truncate text-[11px] font-medium text-white/75">
+                      {mix.subtitle}
+                    </p>
+                  </div>
+
                   <div
-                    className="flex h-8 w-8 items-center justify-center rounded-full text-black opacity-0 shadow-lg transition duration-200 group-hover:opacity-100"
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-black opacity-85 shadow-lg transition duration-200 group-hover:scale-110 group-hover:opacity-100"
                     style={{ backgroundColor: mix.accent }}
                   >
                     <Play className="h-3.5 w-3.5 translate-x-[1px] fill-current" />
                   </div>
-                </div>
-
-                <div className="relative">
-                  <span
-                    className="inline-block rounded-full bg-white/10 px-2 py-0.5 text-[9px] font-extrabold tracking-widest uppercase backdrop-blur-md"
-                    style={{ color: mix.accent }}
-                  >
-                    {mix.badge}
-                  </span>
-                  <p className="mt-1.5 text-sm font-extrabold tracking-tight">{mix.title}</p>
-                  <p className="mt-0.5 text-[11px] font-medium text-white/70">{mix.subtitle}</p>
                 </div>
               </button>
             );

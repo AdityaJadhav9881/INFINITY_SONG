@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { cleanRichText } from "./textFormat";
 import type { PodcastEpisode, PodcastShow, SearchResultItem } from "./types";
 
 const PODCAST_UA = "InfinityStream/2.0 (Podcast RSS Client)";
@@ -73,7 +74,7 @@ export async function fetchSafePublicUrl(
   if (!currentUrl) {
     throw new Error("Blocked unsafe or non-public podcast URL");
   }
-  const maxRedirects = init.maxRedirects ?? 6;
+  const maxRedirects = init.maxRedirects ?? 10;
 
   for (let hop = 0; hop <= maxRedirects; hop++) {
     const res = await fetch(currentUrl.toString(), {
@@ -105,18 +106,7 @@ function stableId(prefix: string, seed: string): string {
 }
 
 function decodeXmlEntities(raw: string): string {
-  return raw
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&#(\d+);/g, (_, num) => String.fromCodePoint(Number(num) || 32))
-    .replace(/\s+/g, " ")
-    .trim();
+  return cleanRichText(raw);
 }
 
 function formatSecToDuration(totalSec: number): string {
@@ -290,9 +280,9 @@ export async function searchPodcastsAndEpisodes(
         publishedAt: typeof r.releaseDate === "string" ? r.releaseDate.slice(0, 10) : undefined,
         description:
           typeof r.description === "string"
-            ? r.description.slice(0, 900)
+            ? cleanRichText(r.description).slice(0, 900)
             : typeof r.shortDescription === "string"
-              ? r.shortDescription.slice(0, 900)
+              ? cleanRichText(r.shortDescription).slice(0, 900)
               : undefined,
       };
     })

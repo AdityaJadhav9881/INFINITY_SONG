@@ -41,7 +41,7 @@ const WEB_UA =
 const ITAG_QUALITY_MAP = {
   Low: [249, 139, 250, 140, 251],
   Medium: [140, 250, 251, 139, 249],
-  High: [251, 140, 171, 250, 249, 139],
+  High: [140, 251, 171, 250, 249, 139],
   Lossless: [774, 252, 251, 172, 141, 171, 140],
 };
 
@@ -52,6 +52,7 @@ let windowCount = 0;
 let cachedApiKey = null;
 let cachedVisitorData = null;
 let ctxFetchedAt = 0;
+let inflightCtxPromise = null;
 const streamCache = new Map();
 
 function timingSafeSecretMatch(candidate) {
@@ -86,36 +87,48 @@ async function ensureVisitorContext(force = false) {
   if (!force && cachedApiKey && cachedVisitorData && Date.now() - ctxFetchedAt < 3600_000) {
     return { apiKey: cachedApiKey, visitorData: cachedVisitorData };
   }
-  try {
-    const htmlRes = await fetch("https://www.youtube.com/embed/J7p4bzqLvCw", {
-      headers: { "User-Agent": WEB_UA, "Accept-Language": "en-US,en;q=0.9" },
-      signal: AbortSignal.timeout(5_000),
-    });
-    const html = htmlRes.ok ? await htmlRes.text() : "";
-    const keyMatch = /"INNERTUBE_API_KEY":"([^"]+)"/.exec(html);
-    const visMatch = /"VISITOR_DATA":"([^"]+)"/.exec(html);
-    if (keyMatch?.[1]) cachedApiKey = keyMatch[1];
-    if (visMatch?.[1]) cachedVisitorData = visMatch[1];
-  } catch {
-    // Fall back cleanly if embed page timed out
+  if (!force && inflightCtxPromise) {
+    return inflightCtxPromise;
   }
-  if (!cachedApiKey || !cachedVisitorData) {
+  inflightCtxPromise = (async () => {
     try {
-      const mRes = await fetch("https://music.youtube.com/", {
+      const htmlRes = await fetch("https://www.youtube.com/embed/J7p4bzqLvCw", {
         headers: { "User-Agent": WEB_UA, "Accept-Language": "en-US,en;q=0.9" },
-        signal: AbortSignal.timeout(5_000),
+        signal: AbortSignal.timeout(6_500),
       });
-      const mHtml = mRes.ok ? await mRes.text() : "";
-      const mKey = /"INNERTUBE_API_KEY":"([^"]+)"/.exec(mHtml);
-      const mVis = /"VISITOR_DATA":"([^"]+)"/.exec(mHtml);
-      if (mKey?.[1]) cachedApiKey = mKey[1];
-      if (mVis?.[1]) cachedVisitorData = mVis[1];
+      const html = htmlRes.ok ? await htmlRes.text() : "";
+      const keyMatch = /"INNERTUBE_API_KEY":"([^"]+)"/.exec(html);
+      const visMatch = /"VISITOR_DATA":"([^"]+)"/.exec(html);
+      if (keyMatch?.[1]) cachedApiKey = keyMatch[1];
+      if (visMatch?.[1]) cachedVisitorData = visMatch[1];
     } catch {
-      // Non-fatal
+      // Fall back cleanly if embed page timed out
     }
+    if (!cachedApiKey || !cachedVisitorData) {
+      try {
+        const mRes = await fetch("https://music.youtube.com/", {
+          headers: { "User-Agent": WEB_UA, "Accept-Language": "en-US,en;q=0.9" },
+          signal: AbortSignal.timeout(6_500),
+        });
+        const mHtml = mRes.ok ? await mRes.text() : "";
+        const mKey = /"INNERTUBE_API_KEY":"([^"]+)"/.exec(mHtml);
+        const mVis = /"VISITOR_DATA":"([^"]+)"/.exec(mHtml);
+        if (mKey?.[1]) cachedApiKey = mKey[1];
+        if (mVis?.[1]) cachedVisitorData = mVis[1];
+      } catch {
+        // Non-fatal
+      }
+    }
+    if (cachedApiKey && cachedVisitorData) {
+      ctxFetchedAt = Date.now();
+    }
+    return { apiKey: cachedApiKey, visitorData: cachedVisitorData };
+  })();
+  try {
+    return await inflightCtxPromise;
+  } finally {
+    inflightCtxPromise = null;
   }
-  ctxFetchedAt = Date.now();
-  return { apiKey: cachedApiKey, visitorData: cachedVisitorData };
 }
 
 function rankFormats(formats, quality) {
@@ -409,16 +422,26 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     const reader = upstream.body.getReader();
-    while (true) {
+    while (!res.destroyed && !res.writableEnded) {
       const { done, value } = await reader.read();
       if (done) break;
-      if (value && !res.destroyed) {
+      if (value && !res.destroyed && !res.writableEnded) {
         if (!res.write(value)) {
-          await new Promise((resolve) => res.once("drain", resolve));
+          await new Promise((resolve) => {
+            const finish = () => {
+              res.off("drain", finish);
+              res.off("close", finish);
+              res.off("error", finish);
+              resolve();
+            };
+            res.once("drain", finish);
+            res.once("close", finish);
+            res.once("error", finish);
+          });
         }
       }
     }
-    if (!res.destroyed) res.end();
+    if (!res.destroyed && !res.writableEnded) res.end();
   } catch (err) {
     if (!res.headersSent) {
       sendJson(res, 502, {
