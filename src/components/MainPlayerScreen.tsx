@@ -1184,10 +1184,6 @@ export default function MainPlayerScreen({
               )}
             </button>
           </div>
-
-          <p className="text-[10.5px] font-medium tracking-wide text-white/35">
-            Space Play/Pause · ←/→ Seek 10s · Shift+←/→ Skip · Esc Minimize
-          </p>
         </div>
 
         {/* Right Stage: Frosted Lyrics + Live Queue Studio Panel */}
