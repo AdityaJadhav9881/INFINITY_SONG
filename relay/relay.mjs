@@ -86,15 +86,34 @@ async function ensureVisitorContext(force = false) {
   if (!force && cachedApiKey && cachedVisitorData && Date.now() - ctxFetchedAt < 3600_000) {
     return { apiKey: cachedApiKey, visitorData: cachedVisitorData };
   }
-  const htmlRes = await fetch("https://www.youtube.com/embed/J7p4bzqLvCw", {
-    headers: { "User-Agent": WEB_UA, "Accept-Language": "en-US,en;q=0.9" },
-    signal: AbortSignal.timeout(8_000),
-  });
-  const html = htmlRes.ok ? await htmlRes.text() : "";
-  const keyMatch = /"INNERTUBE_API_KEY":"([^"]+)"/.exec(html);
-  const visMatch = /"VISITOR_DATA":"([^"]+)"/.exec(html);
-  if (keyMatch?.[1]) cachedApiKey = keyMatch[1];
-  if (visMatch?.[1]) cachedVisitorData = visMatch[1];
+  try {
+    const htmlRes = await fetch("https://www.youtube.com/embed/J7p4bzqLvCw", {
+      headers: { "User-Agent": WEB_UA, "Accept-Language": "en-US,en;q=0.9" },
+      signal: AbortSignal.timeout(5_000),
+    });
+    const html = htmlRes.ok ? await htmlRes.text() : "";
+    const keyMatch = /"INNERTUBE_API_KEY":"([^"]+)"/.exec(html);
+    const visMatch = /"VISITOR_DATA":"([^"]+)"/.exec(html);
+    if (keyMatch?.[1]) cachedApiKey = keyMatch[1];
+    if (visMatch?.[1]) cachedVisitorData = visMatch[1];
+  } catch {
+    // Fall back cleanly if embed page timed out
+  }
+  if (!cachedApiKey || !cachedVisitorData) {
+    try {
+      const mRes = await fetch("https://music.youtube.com/", {
+        headers: { "User-Agent": WEB_UA, "Accept-Language": "en-US,en;q=0.9" },
+        signal: AbortSignal.timeout(5_000),
+      });
+      const mHtml = mRes.ok ? await mRes.text() : "";
+      const mKey = /"INNERTUBE_API_KEY":"([^"]+)"/.exec(mHtml);
+      const mVis = /"VISITOR_DATA":"([^"]+)"/.exec(mHtml);
+      if (mKey?.[1]) cachedApiKey = mKey[1];
+      if (mVis?.[1]) cachedVisitorData = mVis[1];
+    } catch {
+      // Non-fatal
+    }
+  }
   ctxFetchedAt = Date.now();
   return { apiKey: cachedApiKey, visitorData: cachedVisitorData };
 }
@@ -141,7 +160,7 @@ async function queryYouTubeClient(videoId, quality, clientName, clientVersion, u
         contentCheckOk: true,
         racyCheckOk: true,
       }),
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(5_000),
     },
   );
   if (!res.ok) return null;
@@ -173,7 +192,7 @@ async function queryYouTubeClient(videoId, quality, clientName, clientVersion, u
             : "bytes=0-511";
       const probe = await fetch(fmt.url, {
         headers: { Range: probeRange, "User-Agent": userAgent },
-        signal: AbortSignal.timeout(7_000),
+        signal: AbortSignal.timeout(4_500),
       });
       if (probe.status !== 200 && probe.status !== 206) {
         await probe.body?.cancel().catch(() => {});
@@ -353,6 +372,7 @@ const server = http.createServer(async (req, res) => {
     if (upstream.status === 403 || upstream.status === 410 || upstream.status === 404) {
       await upstream.body?.cancel().catch(() => {});
       streamCache.delete(`${videoId}:${quality}`);
+      await ensureVisitorContext(true).catch(() => {});
       info = await resolveTrack(videoId, quality);
       upstream = await fetchUpstreamRange(info, upstreamRange, ac.signal);
     }
@@ -418,4 +438,5 @@ server.requestTimeout = 0;
 server.headersTimeout = 10_000;
 server.listen(PORT, HOST, () => {
   console.log(`[Infinity Relay] Listening securely on http://${HOST}:${PORT} (localhost-only)`);
+  ensureVisitorContext(false).catch(() => {});
 });

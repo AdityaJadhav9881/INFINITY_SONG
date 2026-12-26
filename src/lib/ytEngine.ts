@@ -60,6 +60,7 @@ interface EngineRuntimeState {
   resolvedCount: number;
   botHealTriggeredCount: number;
   streamCache: Map<string, CachedStream>;
+  relayStatus: string;
 }
 
 const g = globalThis as typeof globalThis & { __infinityYtState?: EngineRuntimeState };
@@ -82,6 +83,7 @@ if (!g.__infinityYtState) {
     resolvedCount: 0,
     botHealTriggeredCount: 0,
     streamCache: new Map<string, CachedStream>(),
+    relayStatus: "not_checked",
   };
 }
 const state = g.__infinityYtState;
@@ -300,6 +302,7 @@ export function getEngineDiagnostics(): EngineDiagnostics {
     resolvedCount: state.resolvedCount,
     botHealTriggeredCount: state.botHealTriggeredCount,
     cacheEntries: state.streamCache.size,
+    relayStatus: state.relayStatus,
   };
 }
 
@@ -767,6 +770,10 @@ export async function resolveAudioStream(
   const relayCandidates = Array.from(new Set([masterRelay, envRelay].filter(Boolean))) as string[];
   const relaySecret = (process.env.INFINITY_EXTRACTOR_SECRET || "").trim();
 
+  if (relayCandidates.length === 0) {
+    state.relayStatus = "master_empty_and_no_env";
+  }
+
   for (const relayBase of relayCandidates) {
     try {
       const relayUrl = `${relayBase}/api/stream/${encodeURIComponent(videoId)}?quality=${encodeURIComponent(quality)}`;
@@ -776,9 +783,10 @@ export async function resolveAudioStream(
       const probe = await fetch(relayUrl, {
         method: "HEAD",
         headers: relayHeaders,
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.timeout(15_000),
       });
       if (probe.ok) {
+        state.relayStatus = relayBase === masterRelay ? "master_ok" : "env_ok";
         const entry: CachedStream = {
           url: relayUrl,
           mimeType: (probe.headers.get("content-type") || "audio/mp4").split(";")[0].trim(),
@@ -794,8 +802,10 @@ export async function resolveAudioStream(
         state.streamCache.set(cacheKey, entry);
         return entry;
       }
+      state.relayStatus = `${relayBase === masterRelay ? "master" : "env"}_http_${probe.status}`;
       if (relayBase === masterRelay) invalidateMasterRelayCache();
-    } catch {
+    } catch (err) {
+      state.relayStatus = `${relayBase === masterRelay ? "master" : "env"}_err_${err instanceof Error ? err.name : "fetch"}`;
       if (relayBase === masterRelay) invalidateMasterRelayCache();
     }
   }

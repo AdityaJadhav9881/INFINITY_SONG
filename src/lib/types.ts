@@ -173,6 +173,7 @@ export interface EngineDiagnostics {
   resolvedCount: number;
   botHealTriggeredCount: number;
   cacheEntries: number;
+  relayStatus?: string;
 }
 
 export type WebAnnouncementLevel = "info" | "warning" | "critical";
