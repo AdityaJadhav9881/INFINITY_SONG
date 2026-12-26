@@ -23,10 +23,11 @@ import DownloadsScreen from "@/components/screens/DownloadsScreen";
 import HomeScreen from "@/components/screens/HomeScreen";
 import LibraryScreen, { type LibraryFilter } from "@/components/screens/LibraryScreen";
 import MusicGalaxyScreen from "@/components/screens/MusicGalaxyScreen";
+import PodcastsScreen from "@/components/screens/PodcastsScreen";
 import SearchScreen from "@/components/screens/SearchScreen";
 import SettingsScreen from "@/components/screens/SettingsScreen";
 import TimeMachineScreen from "@/components/screens/TimeMachineScreen";
-import type { NavTab, SearchResultItem, Track } from "@/lib/types";
+import type { NavTab, PodcastShow, SearchResultItem, Track } from "@/lib/types";
 
 const CLIENT_APP_VERSION = "2.0.0";
 
@@ -64,6 +65,8 @@ export default function InfinityStreamPage() {
     browseId: string;
     kind: "artist" | "album";
   } | null>(null);
+  const [selectedPodcastShow, setSelectedPodcastShow] = useState<PodcastShow | null>(null);
+  const [podcastSubViewOpen, setPodcastSubViewOpen] = useState(false);
 
   const [playerExpanded, setPlayerExpanded] = useState(false);
   const [contextTrack, setContextTrack] = useState<Track | SearchResultItem | null>(null);
@@ -78,6 +81,7 @@ export default function InfinityStreamPage() {
     activeTab: "home" as NavTab,
     selectedPlaylistId: null as string | null,
     searchSubViewOpen: false,
+    podcastSubViewOpen: false,
     playerExpanded: false,
     contextOpen: false,
     playlistOpen: false,
@@ -89,6 +93,7 @@ export default function InfinityStreamPage() {
       activeTab,
       selectedPlaylistId,
       searchSubViewOpen,
+      podcastSubViewOpen,
       playerExpanded,
       contextOpen: Boolean(contextTrack),
       playlistOpen: Boolean(playlistModalTrack),
@@ -99,6 +104,7 @@ export default function InfinityStreamPage() {
     contextTrack,
     playerExpanded,
     playlistModalTrack,
+    podcastSubViewOpen,
     searchSubViewOpen,
     selectedPlaylistId,
     sleepTimerOpen,
@@ -131,6 +137,11 @@ export default function InfinityStreamPage() {
     if (s.activeTab === "search" && s.searchSubViewOpen) {
       setCloseSubViewNonce((n) => n + 1);
       setSearchSubViewOpen(false);
+      return;
+    }
+    if (s.activeTab === "podcasts" && s.podcastSubViewOpen) {
+      setCloseSubViewNonce((n) => n + 1);
+      setPodcastSubViewOpen(false);
       return;
     }
     if (s.activeTab === "library" && s.selectedPlaylistId) {
@@ -190,6 +201,7 @@ export default function InfinityStreamPage() {
 
   const visibleTab: NavTab =
     (activeTab === "downloads" && !isFeatureEnabled("downloads")) ||
+    (activeTab === "podcasts" && !isFeatureEnabled("podcasts")) ||
     (activeTab === "timemachine" && !isFeatureEnabled("timemachine")) ||
     (activeTab === "galaxy" && !isFeatureEnabled("music_galaxy"))
       ? "home"
@@ -265,6 +277,12 @@ export default function InfinityStreamPage() {
               setSearchQueryTrigger(q);
               setActiveTab("search");
             }}
+            onOpenPodcastShow={(show) => {
+              tabHistoryRef.current = [...tabHistoryRef.current, activeTab].slice(-20);
+              pushHistoryStep("tab:podcasts");
+              setSelectedPodcastShow(show);
+              setActiveTab("podcasts");
+            }}
           />
         )}
 
@@ -277,12 +295,33 @@ export default function InfinityStreamPage() {
               pushHistoryStep("modal:context");
               setContextTrack(item);
             }}
+            onOpenPodcastShow={(show) => {
+              tabHistoryRef.current = [...tabHistoryRef.current, activeTab].slice(-20);
+              pushHistoryStep("tab:podcasts");
+              setSelectedPodcastShow(show);
+              setActiveTab("podcasts");
+            }}
             onBack={triggerBack}
             onSubViewChange={(open) => {
               if (open && !navStateRef.current.searchSubViewOpen) {
                 pushHistoryStep("searchSub");
               }
               setSearchSubViewOpen(open);
+            }}
+            closeSubViewNonce={closeSubViewNonce}
+          />
+        )}
+
+        {visibleTab === "podcasts" && (
+          <PodcastsScreen
+            initialShow={selectedPodcastShow}
+            onClearInitialShow={() => setSelectedPodcastShow(null)}
+            onBack={triggerBack}
+            onSubViewChange={(open) => {
+              if (open && !navStateRef.current.podcastSubViewOpen) {
+                pushHistoryStep("podcastSub");
+              }
+              setPodcastSubViewOpen(open);
             }}
             closeSubViewNonce={closeSubViewNonce}
           />

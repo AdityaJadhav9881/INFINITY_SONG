@@ -81,6 +81,7 @@ export default function MainPlayerScreen({
     favoriteIds,
     offlineTracks,
     downloadJobs,
+    preferences,
     sleepRemainingSec,
     visualizerBars,
     togglePlayPause,
@@ -94,6 +95,7 @@ export default function MainPlayerScreen({
     cycleRepeat,
     toggleFavorite,
     downloadTrackOffline,
+    setPodcastSpeed,
     isFeatureEnabled,
   } = useMusic();
 
@@ -134,7 +136,7 @@ export default function MainPlayerScreen({
   }, [currentTrack?.artworkUrl]);
 
   useEffect(() => {
-    if (!open || !currentTrack) return;
+    if (!open || !currentTrack || currentTrack.mediaKind === "podcast") return;
     let alive = true;
     const songId = currentTrack.songId;
     fetch(
@@ -268,6 +270,13 @@ export default function MainPlayerScreen({
 
   if (!open || !currentTrack) return null;
 
+  const isPodcast = currentTrack.mediaKind === "podcast";
+  const skipBackMs = isPodcast ? -15_000 : -10_000;
+  const skipFwdMs = isPodcast ? 30_000 : 10_000;
+  const skipBackLabel = isPodcast ? "15s" : "10s";
+  const skipFwdLabel = isPodcast ? "30s" : "10s";
+  const currentPodSpeed = preferences.podcastSpeed ?? 1;
+
   const isLiked = favoriteIds.has(currentTrack.songId);
   const isOffline = offlineTracks.some((o) => o.songId === currentTrack.songId);
   const dlJob = downloadJobs[currentTrack.songId];
@@ -318,6 +327,45 @@ export default function MainPlayerScreen({
     lineMapRef: React.MutableRefObject<Map<number, HTMLButtonElement | null>>,
     largeDesktop: boolean,
   ) => {
+    if (isPodcast) {
+      return (
+        <div
+          ref={containerRef}
+          className="relative min-h-0 flex-1 space-y-4 overflow-y-auto py-2 pr-2"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/10 bg-white/[0.05] px-4 py-3">
+            <div>
+              <p className="text-[11px] font-bold tracking-wider text-cyan-300 uppercase">
+                {currentTrack.showName || "Podcast Episode"}
+              </p>
+              {currentTrack.publishedAt && (
+                <p className="text-xs text-white/60">Published {currentTrack.publishedAt}</p>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => seekTo(0)}
+              className="inline-flex items-center gap-1.5 rounded-full bg-white/12 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-white/20"
+            >
+              <RotateCcw className="h-3.5 w-3.5" /> Restart 0:00
+            </button>
+          </div>
+          {currentTrack.description ? (
+            <p
+              className={`whitespace-pre-line leading-relaxed text-white/85 ${
+                largeDesktop ? "text-sm xl:text-base" : "text-xs leading-6"
+              }`}
+            >
+              {currentTrack.description}
+            </p>
+          ) : (
+            <p className="py-8 text-center text-sm text-white/55">
+              No episode notes provided by host.
+            </p>
+          )}
+        </div>
+      );
+    }
     if (lyricsLoading) {
       return (
         <div className="flex flex-1 items-center justify-center py-12">
@@ -436,7 +484,9 @@ export default function MainPlayerScreen({
           <div className="inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-full bg-black/45 p-1 backdrop-blur-md [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {[
               { id: "player" as const, label: "Now Playing" },
-              ...(lyricsEnabled ? [{ id: "lyrics" as const, label: "Lyrics" }] : []),
+              ...(lyricsEnabled
+                ? [{ id: "lyrics" as const, label: isPodcast ? "Notes" : "Lyrics" }]
+                : []),
               { id: "queue" as const, label: `Queue (${queue.length})` },
             ].map((t) => (
               <button
@@ -498,7 +548,7 @@ export default function MainPlayerScreen({
             <div className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-black/35 p-1 backdrop-blur-md">
               {[
                 { id: "split" as const, label: "Stage Split", icon: Columns2 },
-                { id: "lyrics" as const, label: "Lyrics", icon: Mic2 },
+                { id: "lyrics" as const, label: isPodcast ? "Notes" : "Lyrics", icon: Mic2 },
                 { id: "queue" as const, label: `Queue (${queue.length})`, icon: ListMusic },
               ].map((m) => (
                 <button
@@ -699,24 +749,39 @@ export default function MainPlayerScreen({
                         : positionMs,
                     )}
                   </span>
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => seekBy(-10_000)}
-                      aria-label="Rewind 10 seconds"
+                      onClick={() => seekBy(skipBackMs)}
+                      aria-label={`Rewind ${skipBackLabel}`}
                       className="inline-flex items-center gap-1 rounded-full bg-white/8 px-2.5 py-1 text-[10px] font-bold text-white/75 transition hover:bg-white/15 hover:text-white"
-                      title="Rewind 10s"
+                      title={`Rewind ${skipBackLabel}`}
                     >
-                      <RotateCcw className="h-3 w-3" /> 10s
+                      <RotateCcw className="h-3 w-3" /> {skipBackLabel}
                     </button>
+                    {isPodcast && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const speeds = [1, 1.25, 1.5, 1.75, 2];
+                          const idx = speeds.findIndex((s) => Math.abs(s - currentPodSpeed) < 0.05);
+                          const nextSpd = speeds[(idx + 1) % speeds.length];
+                          setPodcastSpeed(nextSpd);
+                        }}
+                        className="rounded-full bg-[var(--mf-accent)]/30 px-2.5 py-1 text-[10px] font-extrabold text-white ring-1 ring-[var(--mf-accent)]/50"
+                        title="Tap to cycle podcast playback speed"
+                      >
+                        {currentPodSpeed}x
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => seekBy(10_000)}
-                      aria-label="Forward 10 seconds"
+                      onClick={() => seekBy(skipFwdMs)}
+                      aria-label={`Forward ${skipFwdLabel}`}
                       className="inline-flex items-center gap-1 rounded-full bg-white/8 px-2.5 py-1 text-[10px] font-bold text-white/75 transition hover:bg-white/15 hover:text-white"
-                      title="Forward 10s"
+                      title={`Forward ${skipFwdLabel}`}
                     >
-                      10s <RotateCw className="h-3 w-3" />
+                      {skipFwdLabel} <RotateCw className="h-3 w-3" />
                     </button>
                   </div>
                   <span className="w-12 text-right tabular-nums">{formatMs(durationMs)}</span>
@@ -795,7 +860,13 @@ export default function MainPlayerScreen({
             <div className="mb-3 flex shrink-0 items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-bold text-white/75">
                 <Mic2 className="h-4 w-4" />
-                <span>{lyrics?.source && lyrics.source !== "None" ? lyrics.source : "Lyrics"}</span>
+                <span>
+                  {isPodcast
+                    ? "Episode Notes"
+                    : lyrics?.source && lyrics.source !== "None"
+                      ? lyrics.source
+                      : "Lyrics"}
+                </span>
               </div>
               {parsedLrc.length > 0 && autoScrollPaused ? (
                 <button
@@ -1002,22 +1073,40 @@ export default function MainPlayerScreen({
                     : positionMs,
                 )}
               </span>
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => seekBy(-10_000)}
+                  onClick={() => seekBy(skipBackMs)}
                   className="inline-flex items-center gap-1 rounded-full bg-white/10 px-3 py-1 text-[11px] font-bold text-white/80 transition hover:bg-white/20 hover:text-white"
-                  title="Rewind 10s (Left Arrow)"
+                  title={`Rewind ${skipBackLabel} (Left Arrow)`}
                 >
-                  <RotateCcw className="h-3 w-3" /> 10s
+                  <RotateCcw className="h-3 w-3" /> {skipBackLabel}
                 </button>
+                {isPodcast && (
+                  <div className="inline-flex items-center gap-1 rounded-full bg-black/40 p-0.5 ring-1 ring-white/15">
+                    {[1, 1.25, 1.5, 2].map((spd) => (
+                      <button
+                        key={spd}
+                        type="button"
+                        onClick={() => setPodcastSpeed(spd)}
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold transition ${
+                          Math.abs(currentPodSpeed - spd) < 0.05
+                            ? "bg-white text-black"
+                            : "text-white/70 hover:text-white"
+                        }`}
+                      >
+                        {spd}x
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <button
                   type="button"
-                  onClick={() => seekBy(10_000)}
+                  onClick={() => seekBy(skipFwdMs)}
                   className="inline-flex items-center gap-1 rounded-full bg-white/10 px-3 py-1 text-[11px] font-bold text-white/80 transition hover:bg-white/20 hover:text-white"
-                  title="Forward 10s (Right Arrow)"
+                  title={`Forward ${skipFwdLabel} (Right Arrow)`}
                 >
-                  10s <RotateCw className="h-3 w-3" />
+                  {skipFwdLabel} <RotateCw className="h-3 w-3" />
                 </button>
               </div>
               <span className="w-12 text-right tabular-nums">{formatMs(durationMs)}</span>
@@ -1187,11 +1276,13 @@ export default function MainPlayerScreen({
                     <div className="flex items-center gap-2 text-xs font-bold text-white/75">
                       <Mic2 className="h-4 w-4" style={{ color: artTheme.secondaryAccent }} />
                       <span>
-                        {lyrics?.source && lyrics.source !== "None"
-                          ? lyrics.source
-                          : "Synced Lyrics"}
+                        {isPodcast
+                          ? "Episode Notes & Overview"
+                          : lyrics?.source && lyrics.source !== "None"
+                            ? lyrics.source
+                            : "Synced Lyrics"}
                       </span>
-                      {parsedLrc.length > 0 && (
+                      {!isPodcast && parsedLrc.length > 0 && (
                         <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-semibold text-white/65">
                           Live Auto-Scroll · Click line to seek
                         </span>

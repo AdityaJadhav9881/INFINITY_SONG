@@ -14,15 +14,16 @@ import {
   X,
 } from "lucide-react";
 import { useMusic } from "@/context/MusicContext";
-import type { AlbumPageData, ArtistPageData, SearchResultItem, Track } from "@/lib/types";
+import type { AlbumPageData, ArtistPageData, PodcastShow, SearchResultItem, Track } from "@/lib/types";
 
-type SearchFilter = "SONGS" | "ARTISTS" | "ALBUMS" | "PLAYLISTS";
+type SearchFilter = "SONGS" | "PODCASTS" | "ARTISTS" | "ALBUMS" | "PLAYLISTS";
 
 export default function SearchScreen({
   initialQuery = "",
   externalBrowse,
   onClearExternalBrowse,
   onOpenContextMenu,
+  onOpenPodcastShow,
   onBack,
   onSubViewChange,
   closeSubViewNonce = 0,
@@ -31,6 +32,7 @@ export default function SearchScreen({
   externalBrowse?: { browseId: string; kind: "artist" | "album" } | null;
   onClearExternalBrowse?: () => void;
   onOpenContextMenu: (item: Track | SearchResultItem) => void;
+  onOpenPodcastShow?: (show: PodcastShow) => void;
   onBack?: () => void;
   onSubViewChange?: (open: boolean) => void;
   closeSubViewNonce?: number;
@@ -48,6 +50,7 @@ export default function SearchScreen({
   const [query, setQuery] = useState(initialQuery);
   const [filter, setFilter] = useState<SearchFilter>("SONGS");
   const [results, setResults] = useState<SearchResultItem[]>([]);
+  const [podcastShows, setPodcastShows] = useState<PodcastShow[]>([]);
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -71,9 +74,15 @@ export default function SearchScreen({
       const r = await fetch(
         `/api/yt/search?q=${encodeURIComponent(clean)}&filter=${encodeURIComponent(activeFilter)}`,
       );
-      const d = (await r.json()) as { ok?: boolean; results?: SearchResultItem[]; error?: string };
+      const d = (await r.json()) as {
+        ok?: boolean;
+        results?: SearchResultItem[];
+        shows?: PodcastShow[];
+        error?: string;
+      };
       if (!r.ok) throw new Error(d.error || "Search failed");
       setResults(d.results ?? []);
+      setPodcastShows(Array.isArray(d.shows) ? d.shows : []);
       setSearchedQuery(clean);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Search failed");
@@ -363,7 +372,7 @@ export default function SearchScreen({
             <ArrowLeft className="h-4 w-4" />
           </button>
         )}
-        <h1 className="text-2xl font-extrabold tracking-tight sm:text-3xl">Search Music</h1>
+        <h1 className="text-2xl font-extrabold tracking-tight sm:text-3xl">Search Music & Podcasts</h1>
       </div>
 
       {/* Search Bar + In-Flow Autocomplete (never overlaps tabs or history below) */}
@@ -385,7 +394,7 @@ export default function SearchScreen({
               setShowSuggestions(true);
               if (!nextVal.trim()) setSearchedQuery("");
             }}
-            placeholder="Songs, artists, albums, or moods…"
+            placeholder="Songs, podcasts, artists, albums, or moods…"
             className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-[var(--mf-text-tertiary)]"
           />
           {loading || browseLoading ? (
@@ -443,7 +452,7 @@ export default function SearchScreen({
 
       {/* Filter Pills */}
       <div className="flex flex-wrap gap-2">
-        {(["SONGS", "ARTISTS", "ALBUMS", "PLAYLISTS"] as SearchFilter[]).map((f) => (
+        {(["SONGS", "PODCASTS", "ARTISTS", "ALBUMS", "PLAYLISTS"] as SearchFilter[]).map((f) => (
           <button
             key={f}
             type="button"
@@ -461,6 +470,33 @@ export default function SearchScreen({
           </button>
         ))}
       </div>
+
+      {filter === "PODCASTS" && podcastShows.length > 0 && (
+        <div className="space-y-2.5">
+          <p className="text-xs font-extrabold tracking-wider text-[var(--mf-text-secondary)] uppercase">
+            Podcast Shows
+          </p>
+          <div className="flex gap-3 overflow-x-auto pb-1">
+            {podcastShows.map((show) => (
+              <button
+                key={show.id}
+                type="button"
+                onClick={() => onOpenPodcastShow?.(show)}
+                className="mf-glass mf-glass-hover w-32 shrink-0 rounded-2xl p-2 text-left"
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={show.artworkUrl || "/icons/icon-192.png"}
+                  alt={show.title}
+                  className="aspect-square w-full rounded-xl object-cover"
+                />
+                <p className="mt-2 truncate text-xs font-bold">{show.title}</p>
+                <p className="truncate text-[10px] text-[var(--mf-text-tertiary)]">{show.author}</p>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {error && (
         <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-400">
@@ -513,7 +549,7 @@ export default function SearchScreen({
                     {item.durationText ? ` · ${item.durationText}` : ""}
                   </p>
                 </div>
-                {item.kind === "song" && (
+                {(item.kind === "song" || item.kind === "podcast") && (
                   <button
                     type="button"
                     aria-label={`More options for ${item.title}`}

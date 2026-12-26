@@ -38,14 +38,18 @@ import type {
   OfflineTrackMeta,
   PlaybackStatus,
   Playlist,
+  PodcastEpisode,
+  PodcastShow,
   RepeatMode,
   SearchResultItem,
+  SubscribedPodcast,
   Track,
   UserPreferences,
   WebControlState,
 } from "@/lib/types";
 
 const DEVICE_ID_KEY = "infinity_stream_device_id_v1";
+const PODCAST_SUBS_KEY = "infinity_subscribed_podcasts_v1";
 const CLIENT_WEB_APP_VERSION = "2.0.0";
 
 const DEFAULT_CLIENT_WEB_CONTROL: WebControlState = {
@@ -159,12 +163,37 @@ function parseDurationSec(durationText?: string, durationMs?: number): number | 
 }
 
 function buildStreamUrl(track: Track, quality: AudioQuality): string {
+  if (track.streamUrl) {
+    return `/api/podcasts/stream?src=${encodeURIComponent(track.streamUrl)}`;
+  }
   const qs = new URLSearchParams({ quality });
   if (track.title) qs.set("title", track.title);
   if (track.artist) qs.set("artist", track.artist);
   const durSec = parseDurationSec(track.durationText, track.lastPlayedDurationMs);
   if (durSec && durSec > 0) qs.set("duration", String(durSec));
   return `/api/stream/${encodeURIComponent(track.songId)}?${qs.toString()}`;
+}
+
+function episodeToTrack(ep: PodcastEpisode, feedUrl?: string): Track {
+  return {
+    songId: ep.id,
+    title: ep.title,
+    artist: ep.showTitle,
+    artworkUrl: ep.artworkUrl,
+    ...(ep.durationText ? { durationText: ep.durationText } : {}),
+    mediaKind: "podcast",
+    streamUrl: ep.streamUrl,
+    showName: ep.showTitle,
+    showId: ep.showId,
+    ...(feedUrl ? { feedUrl } : {}),
+    ...(ep.description ? { description: ep.description } : {}),
+    ...(ep.publishedAt ? { publishedAt: ep.publishedAt } : {}),
+    playCount: 0,
+    lastPlayedAt: 0,
+    addedAt: Date.now(),
+    lastPlayedPositionMs: 0,
+    lastPlayedDurationMs: ep.durationSec ? ep.durationSec * 1000 : 0,
+  };
 }
 
 interface MusicContextValue {
@@ -212,6 +241,18 @@ interface MusicContextValue {
   selfHealing: boolean;
   canInstallPwa: boolean;
   installPwa: () => Promise<void>;
+
+  // Podcasts
+  subscribedPodcasts: SubscribedPodcast[];
+  toggleSubscribePodcast: (show: PodcastShow) => void;
+  isPodcastSubscribed: (showId: string) => boolean;
+  setPodcastSpeed: (rate: number) => void;
+  playPodcastEpisode: (
+    episode: PodcastEpisode,
+    showEpisodes?: PodcastEpisode[],
+    feedUrl?: string,
+    opts?: { fromStart?: boolean },
+  ) => Promise<void>;
 
   // Actions
   playTrack: (input: Track | SearchResultItem, opts?: { autoFillUpNext?: boolean }) => Promise<void>;
@@ -275,6 +316,13 @@ function toTrack(input: Track | SearchResultItem, existing?: Track): Track {
     ...(input.artistBrowseId ? { browseArtistId: input.artistBrowseId } : {}),
     ...(input.albumBrowseId ? { browseAlbumId: input.albumBrowseId } : {}),
     ...(input.durationText ? { durationText: input.durationText } : {}),
+    ...(input.kind === "podcast" ? { mediaKind: "podcast" as const } : existing?.mediaKind ? { mediaKind: existing.mediaKind } : {}),
+    ...(input.streamUrl ? { streamUrl: input.streamUrl } : existing?.streamUrl ? { streamUrl: existing.streamUrl } : {}),
+    ...(input.showName ? { showName: input.showName } : existing?.showName ? { showName: existing.showName } : {}),
+    ...(input.showId ? { showId: input.showId } : existing?.showId ? { showId: existing.showId } : {}),
+    ...(input.feedUrl ? { feedUrl: input.feedUrl } : existing?.feedUrl ? { feedUrl: existing.feedUrl } : {}),
+    ...(input.description ? { description: input.description } : existing?.description ? { description: existing.description } : {}),
+    ...(input.publishedAt ? { publishedAt: input.publishedAt } : existing?.publishedAt ? { publishedAt: existing.publishedAt } : {}),
     playCount: existing?.playCount ?? 0,
     lastPlayedAt: existing?.lastPlayedAt ?? 0,
     addedAt: existing?.addedAt ?? now,
@@ -294,6 +342,7 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
   const [offlineTracks, setOfflineTracks] = useState<OfflineTrackMeta[]>([]);
   const [downloadJobs, setDownloadJobs] = useState<Record<string, DownloadJob>>({});
   const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFERENCES);
+  const [subscribedPodcasts, setSubscribedPodcasts] = useState<SubscribedPodcast[]>([]);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [cloudUser, setCloudUser] = useState<User | null>(null);
   const [firebaseConfigured, setFirebaseConfigured] = useState(false);
@@ -551,6 +600,15 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
         setWebDeviceId(devId);
         setFirebaseConfigured(isFirebaseConfigured());
         setIsOnline(typeof navigator.onLine === "boolean" ? navigator.onLine : true);
+        try {
+          const rawSubs = window.localStorage.getItem(PODCAST_SUBS_KEY);
+          if (rawSubs) {
+            const parsed = JSON.parse(rawSubs) as SubscribedPodcast[];
+            if (Array.isArray(parsed)) setSubscribedPodcasts(parsed);
+          }
+        } catch {
+          // Ignore malformed podcast cache
+        }
       });
       const onOn = () => setIsOnline(true);
       const onOff = () => setIsOnline(false);
@@ -782,7 +840,20 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
       if (!track || !audioRef.current) return;
 
       stopYtBridge();
-      const startMs = resumePosMs > 1000 ? resumePosMs : 0;
+      const existingTrack = tracksRef.current.find((t) => t.songId === track.songId);
+      let startMs = resumePosMs > 1000 ? resumePosMs : 0;
+      if (
+        startMs === 0 &&
+        resumePosMs >= 0 &&
+        track.mediaKind === "podcast" &&
+        existingTrack &&
+        existingTrack.lastPlayedPositionMs > 5_000
+      ) {
+        const knownDur = existingTrack.lastPlayedDurationMs || track.lastPlayedDurationMs;
+        if (!knownDur || existingTrack.lastPlayedPositionMs < knownDur * 0.95) {
+          startMs = existingTrack.lastPlayedPositionMs;
+        }
+      }
       setPlaybackError(null);
       setPlaybackStatus("EXTRACTING");
       setCurrentIndex(index);
@@ -830,6 +901,11 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
 
         setPlaybackStatus("PREPARING");
         audio.loop = repeatRef.current === "ONE";
+        audio.preservesPitch = true;
+        audio.playbackRate =
+          track.mediaKind === "podcast"
+            ? Math.min(2.5, Math.max(0.75, prefsRef.current.podcastSpeed ?? 1))
+            : 1;
         audio.src = srcUrl;
         await audio.play();
         consecutiveErrorRef.current = 0;
@@ -908,11 +984,41 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
       setQueue(nextQueue);
       queueRef.current = nextQueue;
       await loadAndPlayAtIndex(nextQueue, 0, 0);
-      if (opts?.autoFillUpNext !== false) {
+      if (track.mediaKind !== "podcast" && opts?.autoFillUpNext !== false) {
         void fillUpNextFromTrack(track);
       }
     },
     [fillUpNextFromTrack, loadAndPlayAtIndex],
+  );
+
+  const playPodcastEpisode = useCallback(
+    async (
+      episode: PodcastEpisode,
+      showEpisodes?: PodcastEpisode[],
+      feedUrl?: string,
+      opts?: { fromStart?: boolean },
+    ) => {
+      const toSavedTrack = (ep: PodcastEpisode): Track => {
+        const base = episodeToTrack(ep, feedUrl);
+        const existing = tracksRef.current.find((t) => t.songId === base.songId);
+        return existing ? { ...existing, ...base, playCount: existing.playCount, lastPlayedAt: existing.lastPlayedAt, lastPlayedPositionMs: existing.lastPlayedPositionMs, lastPlayedDurationMs: existing.lastPlayedDurationMs || base.lastPlayedDurationMs } : base;
+      };
+
+      let queueItems: Track[];
+      let startIdx = 0;
+      if (showEpisodes && showEpisodes.length > 0) {
+        const clickedIdx = showEpisodes.findIndex((e) => e.id === episode.id);
+        const sliced = clickedIdx >= 0 ? showEpisodes.slice(clickedIdx, clickedIdx + 12) : [episode];
+        queueItems = sliced.map(toSavedTrack);
+        startIdx = 0;
+      } else {
+        queueItems = [toSavedTrack(episode)];
+      }
+      setQueue(queueItems);
+      queueRef.current = queueItems;
+      await loadAndPlayAtIndex(queueItems, startIdx, opts?.fromStart ? -1 : 0);
+    },
+    [loadAndPlayAtIndex],
   );
 
   const playQueue = useCallback(
@@ -1468,11 +1574,67 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
   const updatePreferences = useCallback(
     async (patch: Partial<UserPreferences>) => {
       const next = { ...prefsRef.current, ...patch };
+      prefsRef.current = next;
       setPreferences(next);
       await dbStore.savePreferences(next);
       syncToCloud({ preferences: next });
     },
     [syncToCloud],
+  );
+
+  const toggleSubscribePodcast = useCallback(
+    (show: PodcastShow) => {
+      setSubscribedPodcasts((prev) => {
+        const exists = prev.some((s) => s.id === show.id);
+        const next: SubscribedPodcast[] = exists
+          ? prev.filter((s) => s.id !== show.id)
+          : [
+              {
+                id: show.id,
+                ...(show.itunesId ? { itunesId: show.itunesId } : {}),
+                title: show.title,
+                author: show.author,
+                artworkUrl: show.artworkUrl,
+                ...(show.feedUrl ? { feedUrl: show.feedUrl } : {}),
+                ...(show.genre ? { genre: show.genre } : {}),
+                subscribedAt: Date.now(),
+              },
+              ...prev,
+            ];
+        if (typeof window !== "undefined") {
+          try {
+            window.localStorage.setItem(PODCAST_SUBS_KEY, JSON.stringify(next));
+          } catch {
+            // Non-fatal storage quota
+          }
+        }
+        pushNotification(
+          exists ? "Unsubscribed" : "Subscribed to Show",
+          exists ? `Removed ${show.title} from your shows.` : `Added ${show.title} to your podcasts.`,
+          "INFO",
+        );
+        return next;
+      });
+    },
+    [pushNotification],
+  );
+
+  const isPodcastSubscribed = useCallback(
+    (showId: string) => subscribedPodcasts.some((s) => s.id === showId),
+    [subscribedPodcasts],
+  );
+
+  const setPodcastSpeed = useCallback(
+    (rate: number) => {
+      const clamped = Math.min(2.5, Math.max(0.75, Math.round(rate * 100) / 100));
+      void updatePreferences({ podcastSpeed: clamped });
+      const cur = queueRef.current[indexRef.current];
+      if (audioRef.current && cur?.mediaKind === "podcast") {
+        audioRef.current.preservesPitch = true;
+        audioRef.current.playbackRate = clamped;
+      }
+    },
+    [updatePreferences],
   );
 
   // Ambient Visualizer Wave + Periodic Resume Save Loop (without AudioContext hijack)
@@ -1503,8 +1665,13 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      if (audio && audio.playbackRate !== 1) {
-        audio.playbackRate = 1;
+      const targetRate =
+        queueRef.current[indexRef.current]?.mediaKind === "podcast"
+          ? Math.min(2.5, Math.max(0.75, prefsRef.current.podcastSpeed ?? 1))
+          : 1;
+      if (audio && Math.abs(audio.playbackRate - targetRate) > 0.01) {
+        audio.preservesPitch = true;
+        audio.playbackRate = targetRate;
       }
 
       if (audio && now - lastSave > 4000 && indexRef.current >= 0) {
@@ -1516,6 +1683,10 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
             lastPlayedPositionMs: Math.round(audio.currentTime * 1000),
             lastPlayedDurationMs: Math.round((audio.duration || 0) * 1000),
           };
+          const mergedTracks = tracksRef.current.some((t) => t.songId === updated.songId)
+            ? tracksRef.current.map((t) => (t.songId === updated.songId ? { ...t, ...updated } : t))
+            : [updated, ...tracksRef.current];
+          tracksRef.current = mergedTracks;
           void dbStore.upsertTrack(updated);
           persistQueueSnapshot(
             queueRef.current,
@@ -1561,7 +1732,7 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     navigator.mediaSession.metadata = new MediaMetadata({
       title: currentTrack.title,
       artist: currentTrack.artist,
-      album: "Infinity Stream",
+      album: currentTrack.showName || "Infinity Stream",
       artwork: currentTrack.artworkUrl
         ? [{ src: currentTrack.artworkUrl, sizes: "512x512", type: "image/jpeg" }]
         : [],
@@ -1571,10 +1742,18 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     navigator.mediaSession.setActionHandler("pause", () => void togglePlayPause());
     navigator.mediaSession.setActionHandler("previoustrack", () => void skipPrevious());
     navigator.mediaSession.setActionHandler("nexttrack", () => void skipNext(false));
+    navigator.mediaSession.setActionHandler("seekbackward", (d) => {
+      const offset = d.seekOffset || (currentTrack.mediaKind === "podcast" ? 15 : 10);
+      seekBy(-offset * 1000);
+    });
+    navigator.mediaSession.setActionHandler("seekforward", (d) => {
+      const offset = d.seekOffset || (currentTrack.mediaKind === "podcast" ? 30 : 10);
+      seekBy(offset * 1000);
+    });
     navigator.mediaSession.setActionHandler("seekto", (d) => {
       if (typeof d.seekTime === "number") seekTo(d.seekTime * 1000);
     });
-  }, [currentTrack, isPlaying, seekTo, skipNext, skipPrevious, togglePlayPause]);
+  }, [currentTrack, isPlaying, seekBy, seekTo, skipNext, skipPrevious, togglePlayPause]);
 
   useEffect(() => {
     if (
@@ -1589,13 +1768,14 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
     try {
       navigator.mediaSession.setPositionState({
         duration: durationMs / 1000,
-        playbackRate: 1,
+        playbackRate:
+          currentTrack.mediaKind === "podcast" ? (preferences.podcastSpeed ?? 1) : 1,
         position: Math.min(durationMs / 1000, Math.max(0, positionMs / 1000)),
       });
     } catch {
       // Ignore transient seek state mismatches
     }
-  }, [currentTrack, durationMs, positionMs]);
+  }, [currentTrack, durationMs, positionMs, preferences.podcastSpeed]);
 
   const refreshDiagnostics = useCallback(async () => {
     try {
@@ -1702,6 +1882,11 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
       selfHealing,
       canInstallPwa: Boolean(installEvent),
       installPwa,
+      subscribedPodcasts,
+      toggleSubscribePodcast,
+      isPodcastSubscribed,
+      setPodcastSpeed,
+      playPodcastEpisode,
       playTrack,
       playQueue,
       playNextInQueue,
@@ -1824,12 +2009,14 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
       isFeatureEnabled,
       isOnline,
       isPlaying,
+      isPodcastSubscribed,
       jumpToQueueIndex,
       masterConnected,
       masterDisabled,
       notifications,
       offlineTracks,
       playNextInQueue,
+      playPodcastEpisode,
       playQueue,
       playTrack,
       playbackError,
@@ -1849,14 +2036,17 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
       seekBy,
       seekTo,
       selfHealing,
+      setPodcastSpeed,
       shuffle,
       skipNext,
       skipPrevious,
       sleepRemainingSec,
       stopYtBridge,
+      subscribedPodcasts,
       toggleFavorite,
       togglePlayPause,
       toggleShuffle,
+      toggleSubscribePodcast,
       trackMasterEvent,
       tracks,
       triggerSelfHeal,
@@ -1981,6 +2171,13 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
         onLoadedMetadata={() => {
           const audio = audioRef.current;
           if (!audio) return;
+          const cur = queueRef.current[indexRef.current];
+          const targetRate =
+            cur?.mediaKind === "podcast"
+              ? Math.min(2.5, Math.max(0.75, prefsRef.current.podcastSpeed ?? 1))
+              : 1;
+          audio.preservesPitch = true;
+          audio.playbackRate = targetRate;
           if (pendingResumeMsRef.current > 1000 && audio.duration > pendingResumeMsRef.current / 1000 + 2) {
             audio.currentTime = pendingResumeMsRef.current / 1000;
           }
@@ -2026,6 +2223,13 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
           if (usingYtBridgeRef.current) return;
           const cur = queueRef.current[indexRef.current];
           if (!cur) return;
+          if (cur.streamUrl) {
+            pendingResumeMsRef.current = 0;
+            setPlaybackStatus("ERROR");
+            setPlaybackError("Podcast episode audio unavailable right now.");
+            setIsPlaying(false);
+            return;
+          }
           const startMs = pendingResumeMsRef.current;
           pendingResumeMsRef.current = 0;
           startYtBridgePlayback(cur, startMs);

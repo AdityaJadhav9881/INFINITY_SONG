@@ -29,6 +29,7 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   equalizerPreset: "NORMAL",
   audioQuality: "High",
   autoDownloadLiked: false,
+  podcastSpeed: 1,
   userName: "",
   howDidYouHear: "",
   onboardingDone: false,

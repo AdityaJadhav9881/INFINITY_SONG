@@ -19,6 +19,7 @@ import {
   Orbit,
   Pause,
   Play,
+  Podcast,
   Radio,
   RefreshCw,
   Search,
@@ -28,58 +29,63 @@ import {
   X,
 } from "lucide-react";
 import { useMusic } from "@/context/MusicContext";
-import type { NavTab, SearchResultItem, Track } from "@/lib/types";
+import type { NavTab, PodcastShow, SearchResultItem, Track } from "@/lib/types";
 
 const MIX_CARDS = [
   {
     id: "daily",
     title: "Daily Mix",
-    subtitle: "Made for your taste",
+    subtitle: "Made for your Indian taste",
     glow: "rgba(124, 108, 255, 0.42)",
     accent: "#a78bfa",
     badge: "Personal",
     icon: Sparkles,
     query: "",
+    fallbackQuery: "Bollywood latest trending Hindi hits",
   },
   {
     id: "focus",
     title: "Focus Mix",
-    subtitle: "Deep concentration",
+    subtitle: "Hindi lo-fi & acoustic",
     glow: "rgba(34, 211, 238, 0.36)",
     accent: "#22d3ee",
     badge: "Flow",
     icon: Headphones,
-    query: "lofi focus study chill beats",
+    query: "Hindi lofi chill Bollywood instrumental acoustic",
+    fallbackQuery: "Hindi lofi chill Bollywood instrumental",
   },
   {
     id: "workout",
     title: "Workout Mix",
-    subtitle: "High energy hype",
+    subtitle: "Punjabi & Bollywood pump",
     glow: "rgba(249, 115, 22, 0.40)",
     accent: "#fb923c",
     badge: "Energy",
     icon: Flame,
-    query: "high energy workout hype hits",
+    query: "Punjabi workout gym Bollywood energetic hits",
+    fallbackQuery: "Punjabi Bollywood workout gym hits",
   },
   {
     id: "chill",
     title: "Chill Evening",
-    subtitle: "Relax & unwind",
+    subtitle: "Indian indie & soulful Hindi",
     glow: "rgba(217, 70, 239, 0.36)",
     accent: "#e879f9",
     badge: "Mellow",
     icon: Moon,
-    query: "acoustic chill evening vibes",
+    query: "Indian indie acoustic Hindi soulful songs",
+    fallbackQuery: "Indian indie soulful Hindi",
   },
   {
     id: "night",
     title: "Night Drive",
-    subtitle: "Late night synth",
+    subtitle: "Late night Hindi romantic",
     glow: "rgba(99, 102, 241, 0.42)",
     accent: "#818cf8",
     badge: "Nocturne",
     icon: Compass,
-    query: "late night drive synthwave vibes",
+    query: "Hindi late night drive Bollywood romantic slowed",
+    fallbackQuery: "Hindi late night drive Bollywood",
   },
 ];
 
@@ -105,11 +111,13 @@ export default function HomeScreen({
   onOpenPlaylist,
   onOpenContextMenu,
   onLaunchSearchQuery,
+  onOpenPodcastShow,
 }: {
   onNavigate: (tab: NavTab, libraryPresetFilter?: "FAVORITES" | "DOWNLOADS") => void;
   onOpenPlaylist: (playlistId: string) => void;
   onOpenContextMenu: (item: Track | SearchResultItem) => void;
   onLaunchSearchQuery: (query: string) => void;
+  onOpenPodcastShow?: (show: PodcastShow) => void;
 }) {
   const {
     tracks,
@@ -136,6 +144,7 @@ export default function HomeScreen({
   const [trending, setTrending] = useState<SearchResultItem[]>([]);
   const [trendingLoading, setTrendingLoading] = useState(true);
   const [trendingError, setTrendingError] = useState<string | null>(null);
+  const [topPodcasts, setTopPodcasts] = useState<PodcastShow[]>([]);
   const [showNotifs, setShowNotifs] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
   const [greeting, setGreeting] = useState("Welcome back");
@@ -187,6 +196,19 @@ export default function HomeScreen({
     };
   }, [langsKey]);
 
+  useEffect(() => {
+    let alive = true;
+    fetch("/api/podcasts/discover?country=in")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { shows?: PodcastShow[] } | null) => {
+        if (alive && Array.isArray(d?.shows)) setTopPodcasts(d.shows.slice(0, 10));
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
   const recentlyPlayed = useMemo(
     () => [...tracks].filter((t) => t.lastPlayedAt > 0).sort((a, b) => b.lastPlayedAt - a.lastPlayedAt),
     [tracks],
@@ -217,6 +239,9 @@ export default function HomeScreen({
   }, [events, tracks]);
 
   const handleMixClick = async (mix: (typeof MIX_CARDS)[number]) => {
+    const indianRegional = preferences.searchLanguages.find((l) =>
+      ["Hindi", "Marathi", "Punjabi", "Tamil", "Telugu"].includes(l),
+    );
     if (!mix.query) {
       const seed = favoriteTracks[0] ?? recentlyPlayed[0];
       if (seed) {
@@ -227,11 +252,15 @@ export default function HomeScreen({
         await playTrack(trending[0], { autoFillUpNext: true });
         return;
       }
-      onLaunchSearchQuery("top hits India");
+      onLaunchSearchQuery(indianRegional ? `top ${indianRegional} Bollywood hits` : mix.fallbackQuery);
       return;
     }
+    const themedQuery =
+      indianRegional && indianRegional !== "Hindi" && mix.id === "workout"
+        ? `${indianRegional} workout gym Bollywood hits`
+        : mix.query;
     try {
-      const r = await fetch(`/api/yt/search?q=${encodeURIComponent(mix.query)}&filter=SONGS`);
+      const r = await fetch(`/api/yt/search?q=${encodeURIComponent(themedQuery)}&filter=SONGS`);
       const d = (await r.json()) as { results?: SearchResultItem[] };
       if (d.results && d.results.length > 0) {
         await playQueue(d.results.slice(0, 12), 0);
@@ -240,7 +269,7 @@ export default function HomeScreen({
     } catch {
       // Fallback
     }
-    onLaunchSearchQuery(mix.query);
+    onLaunchSearchQuery(mix.fallbackQuery);
   };
 
   const spotlightItem: Track | SearchResultItem | null =
@@ -307,6 +336,17 @@ export default function HomeScreen({
               className="mf-glass hidden items-center gap-1.5 rounded-full px-3 py-2 text-xs font-bold text-[var(--mf-accent)] sm:inline-flex md:hidden"
             >
               <Smartphone className="h-3.5 w-3.5" /> Install
+            </button>
+          )}
+          {isFeatureEnabled("podcasts") && (
+            <button
+              type="button"
+              onClick={() => onNavigate("podcasts")}
+              className="mf-glass flex h-10 w-10 items-center justify-center rounded-full text-[var(--mf-tertiary)] transition hover:text-[var(--mf-text)] md:hidden"
+              title="Podcasts"
+              aria-label="Open Podcasts"
+            >
+              <Podcast className="h-4 w-4" />
             </button>
           )}
           {isFeatureEnabled("timemachine") && (
@@ -811,6 +851,56 @@ export default function HomeScreen({
           </section>
         );
       })}
+
+      {/* Top Indian Podcasts Shelf */}
+      {isFeatureEnabled("podcasts") && topPodcasts.length > 0 && (
+        <section className="space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Podcast className="h-4 w-4 text-[var(--mf-tertiary)]" />
+              <h2 className="text-lg font-extrabold tracking-tight">Top Indian Podcasts</h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate("podcasts")}
+              className="inline-flex items-center gap-0.5 text-xs font-bold text-[var(--mf-accent)]"
+            >
+              Explore All <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="flex gap-3 overflow-x-auto pb-2">
+            {topPodcasts.map((show) => (
+              <button
+                key={show.id}
+                type="button"
+                onClick={() => {
+                  if (onOpenPodcastShow) onOpenPodcastShow(show);
+                  else onNavigate("podcasts");
+                }}
+                className="group mf-glass mf-glass-hover w-36 shrink-0 rounded-2xl p-2.5 text-left sm:w-40"
+              >
+                <div className="relative aspect-square w-full overflow-hidden rounded-xl border border-white/10">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={show.artworkUrl || "/icons/icon-192.png"}
+                    alt={show.title}
+                    className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                  />
+                  {show.genre && (
+                    <span className="absolute top-1.5 left-1.5 rounded-full bg-black/65 px-2 py-0.5 text-[9px] font-bold text-white backdrop-blur-md">
+                      {show.genre}
+                    </span>
+                  )}
+                </div>
+                <p className="mt-2.5 truncate text-xs font-bold">{show.title}</p>
+                <p className="truncate text-[10.5px] text-[var(--mf-text-tertiary)]">
+                  {show.author}
+                </p>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Trending Today */}
       <section className="space-y-3">

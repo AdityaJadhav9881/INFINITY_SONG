@@ -1,6 +1,7 @@
 export type NavTab =
   | "home"
   | "search"
+  | "podcasts"
   | "library"
   | "downloads"
   | "timemachine"
@@ -42,6 +43,13 @@ export interface Track {
   browseArtistId?: string;
   browseAlbumId?: string;
   durationText?: string;
+  mediaKind?: "song" | "podcast";
+  streamUrl?: string;
+  showName?: string;
+  showId?: string;
+  feedUrl?: string;
+  description?: string;
+  publishedAt?: string;
   playCount: number;
   lastPlayedAt: number;
   addedAt: number;
@@ -54,11 +62,53 @@ export interface SearchResultItem {
   title: string;
   artist: string;
   thumbnailUrl: string;
-  kind: "song" | "artist" | "album" | "playlist";
+  kind: "song" | "artist" | "album" | "playlist" | "podcast";
   browseId?: string;
   artistBrowseId?: string;
   albumBrowseId?: string;
   durationText?: string;
+  streamUrl?: string;
+  feedUrl?: string;
+  showId?: string;
+  showName?: string;
+  description?: string;
+  publishedAt?: string;
+}
+
+export interface PodcastShow {
+  id: string;
+  itunesId?: string;
+  title: string;
+  author: string;
+  artworkUrl: string;
+  feedUrl?: string;
+  genre?: string;
+  episodeCount?: number;
+  description?: string;
+}
+
+export interface PodcastEpisode {
+  id: string;
+  title: string;
+  showTitle: string;
+  showId: string;
+  artworkUrl: string;
+  streamUrl: string;
+  durationText?: string;
+  durationSec?: number;
+  publishedAt?: string;
+  description?: string;
+}
+
+export interface SubscribedPodcast {
+  id: string;
+  itunesId?: string;
+  title: string;
+  author: string;
+  artworkUrl: string;
+  feedUrl?: string;
+  genre?: string;
+  subscribedAt: number;
 }
 
 export interface Playlist {
@@ -154,6 +204,7 @@ export interface UserPreferences {
   customEqGains?: [number, number, number, number, number];
   audioQuality: AudioQuality;
   autoDownloadLiked: boolean;
+  podcastSpeed?: number;
   userName: string;
   howDidYouHear: string;
   onboardingDone: boolean;

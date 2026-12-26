@@ -6,6 +6,7 @@ import {
   Home,
   Library,
   Orbit,
+  Podcast,
   Search,
   Settings,
   Smartphone,
@@ -16,6 +17,7 @@ import type { NavTab } from "@/lib/types";
 const DISCOVER_TABS: Array<{ id: NavTab; label: string; icon: typeof Home }> = [
   { id: "home", label: "Home", icon: Home },
   { id: "search", label: "Search", icon: Search },
+  { id: "podcasts", label: "Podcasts", icon: Podcast },
   { id: "library", label: "Library", icon: Library },
   { id: "downloads", label: "Downloads", icon: Download },
 ];
@@ -26,7 +28,10 @@ const EXPERIENCE_TABS: Array<{ id: NavTab; label: string; icon: typeof Home }> =
 ];
 
 const MOBILE_PRIMARY_TABS: Array<{ id: NavTab; label: string; icon: typeof Home }> = [
-  ...DISCOVER_TABS,
+  { id: "home", label: "Home", icon: Home },
+  { id: "search", label: "Search", icon: Search },
+  { id: "library", label: "Library", icon: Library },
+  { id: "downloads", label: "Downloads", icon: Download },
   { id: "settings", label: "Settings", icon: Settings },
 ];
 
@@ -48,6 +53,7 @@ export default function NavigationShell({
 
   const tabAllowed = (id: NavTab) => {
     if (id === "downloads") return isFeatureEnabled("downloads");
+    if (id === "podcasts") return isFeatureEnabled("podcasts");
     if (id === "timemachine") return isFeatureEnabled("timemachine");
     if (id === "galaxy") return isFeatureEnabled("music_galaxy");
     return true;
