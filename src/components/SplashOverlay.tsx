@@ -25,7 +25,7 @@ export default function SplashOverlay({ onDone }: { onDone: () => void }) {
           className="absolute -inset-12 rounded-full blur-3xl opacity-55"
           style={{
             background:
-              "radial-gradient(circle, rgba(124,108,255,0.48), rgba(34,211,238,0.20) 55%, transparent 75%)",
+              "radial-gradient(circle, rgba(74,222,128,0.32), rgba(34,211,238,0.20) 55%, transparent 75%)",
           }}
         />
         {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -34,12 +34,6 @@ export default function SplashOverlay({ onDone }: { onDone: () => void }) {
           alt="Infinity Stream"
           className="relative h-28 w-28 rounded-3xl shadow-2xl transition-transform duration-700 scale-100"
         />
-        <h1 className="relative mt-5 bg-gradient-to-r from-[#a79bff] via-[#22d3ee] to-[#f472b6] bg-clip-text text-2xl font-extrabold tracking-tight text-transparent">
-          Infinity Stream
-        </h1>
-        <p className="relative mt-1 text-xs font-medium tracking-widest text-[#86888f] uppercase">
-          Music that feels
-        </p>
       </div>
     </div>
   );
