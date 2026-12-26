@@ -771,7 +771,7 @@ export async function resolveAudioStream(
       const probe = await fetch(relayUrl, {
         method: "HEAD",
         headers: relayHeaders,
-        signal: AbortSignal.timeout(6_000),
+        signal: AbortSignal.timeout(10_000),
       });
       if (probe.ok) {
         const entry: CachedStream = {

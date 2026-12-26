@@ -8,6 +8,7 @@ import {
 import type { AudioQuality } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 async function proxyAudioRequest(req: NextRequest, videoId: string) {
   const gate = await isWebEngineAllowed();
@@ -50,7 +51,7 @@ async function proxyAudioRequest(req: NextRequest, videoId: string) {
     };
     if (rangeHeader) hdrs.Range = rangeHeader;
     const ac = new AbortController();
-    const connectTimer = setTimeout(() => ac.abort(new Error("Upstream connect timeout")), 15_000);
+    const connectTimer = setTimeout(() => ac.abort(new Error("Upstream connect timeout")), 25_000);
     const onReqAbort = () => ac.abort();
     req.signal.addEventListener("abort", onReqAbort, { once: true });
     try {

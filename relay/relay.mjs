@@ -19,7 +19,6 @@ const PORT = Math.max(1024, Math.min(65535, Number.parseInt(process.env.PORT || 
 const MAX_CONCURRENT_STREAMS = 8;
 const MAX_REQUESTS_PER_MIN = 120;
 const MAX_CACHE_ENTRIES = 200;
-const CHUNK_BYTES = 524_288; // 512 KB chunks avoid YouTube non-Range throttling & IOS 403s
 
 const RELAY_SECRET = (() => {
   const provided = (process.env.RELAY_SECRET || "").trim();
@@ -162,19 +161,29 @@ async function queryYouTubeClient(videoId, quality, clientName, clientVersion, u
   for (const fmt of ranked.slice(0, 3)) {
     if (!fmt.url || !isAllowedUpstreamHost(fmt.url)) continue;
     const len = Number(fmt.contentLength ?? -1);
-    const probeRange = len > 1_100_000 ? "bytes=1048576-1049087" : "bytes=0-511";
-    const probe = await fetch(fmt.url, {
-      headers: { Range: probeRange, "User-Agent": userAgent },
-      signal: AbortSignal.timeout(7_000),
-    });
-    if (probe.status !== 200 && probe.status !== 206) {
+    let exactLen = len;
+    // Skip redundant Range probe on VISIONOS when contentLength is already present:
+    // saves a roundtrip (faster HEAD/relay response) and avoids burning per-URL range requests.
+    if (clientName !== "VISIONOS" || !(len > 0)) {
+      const probeRange =
+        clientName === "VISIONOS"
+          ? "bytes=0-63"
+          : len > 1_100_000
+            ? "bytes=1048576-1049087"
+            : "bytes=0-511";
+      const probe = await fetch(fmt.url, {
+        headers: { Range: probeRange, "User-Agent": userAgent },
+        signal: AbortSignal.timeout(7_000),
+      });
+      if (probe.status !== 200 && probe.status !== 206) {
+        await probe.body?.cancel().catch(() => {});
+        continue;
+      }
+      const cr = probe.headers.get("content-range") || "";
+      const totalMatch = /\/(\d+)$/.exec(cr);
+      if (totalMatch) exactLen = Number.parseInt(totalMatch[1], 10);
       await probe.body?.cancel().catch(() => {});
-      continue;
     }
-    const cr = probe.headers.get("content-range") || "";
-    const totalMatch = /\/(\d+)$/.exec(cr);
-    const exactLen = totalMatch ? Number.parseInt(totalMatch[1], 10) : len;
-    await probe.body?.cancel().catch(() => {});
     return {
       url: fmt.url,
       mimeType: (fmt.mimeType || "audio/mp4").split(";")[0].trim() || "audio/mp4",
@@ -194,6 +203,8 @@ async function resolveTrack(videoId, quality) {
     return hit;
   }
 
+  // VISIONOS allows full-track single-request `Range: bytes=0-` without 1MB 403 cutoff;
+  // ANDROID_VR / IOS serve as fallbacks if a video refuses VISIONOS.
   const attempts = [
     () =>
       queryYouTubeClient(videoId, quality, "VISIONOS", "1.02", VISIONOS_UA, {
@@ -201,13 +212,6 @@ async function resolveTrack(videoId, quality) {
         deviceModel: "RealityDevice17,1",
         osName: "visionOS",
         osVersion: "26.5.23O471",
-      }),
-    () =>
-      queryYouTubeClient(videoId, quality, "IOS", "20.11.6", IOS_UA, {
-        deviceMake: "Apple",
-        deviceModel: "iPhone10,4",
-        osName: "iOS",
-        osVersion: "16.7.7.20H330",
       }),
     () =>
       queryYouTubeClient(
@@ -218,6 +222,13 @@ async function resolveTrack(videoId, quality) {
         "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
         { deviceMake: "Oculus", deviceModel: "Quest 3", androidSdkVersion: 32 },
       ),
+    () =>
+      queryYouTubeClient(videoId, quality, "IOS", "20.11.6", IOS_UA, {
+        deviceMake: "Apple",
+        deviceModel: "iPhone10,4",
+        osName: "iOS",
+        osVersion: "16.7.7.20H330",
+      }),
   ];
 
   for (const run of attempts) {
@@ -238,7 +249,7 @@ async function resolveTrack(videoId, quality) {
   throw new Error("Could not extract playable YouTube audio");
 }
 
-async function fetchRangeChunk(targetInfo, start, end, signal) {
+async function fetchUpstreamRange(targetInfo, rangeHeader, signal) {
   if (!isAllowedUpstreamHost(targetInfo.url)) {
     throw new Error("Blocked non-googlevideo host");
   }
@@ -246,7 +257,7 @@ async function fetchRangeChunk(targetInfo, start, end, signal) {
     headers: {
       "User-Agent": targetInfo.userAgent,
       Accept: "*/*",
-      Range: `bytes=${start}-${end}`,
+      Range: rangeHeader,
     },
     signal,
   });
@@ -329,103 +340,62 @@ const server = http.createServer(async (req, res) => {
     const rawRange = typeof req.headers.range === "string" ? req.headers.range.trim() : "";
     const rangeMatch = /^bytes=(\d+)-(\d*)$/.exec(rawRange);
 
-    // Explicit byte Range from <audio> player (cap open-ended ranges to 1MB windows for zero throttling)
+    // Single-request streaming via `Range`: avoids YouTube non-Range 403s AND avoids
+    // multi-chunk per-URL 1MB 403 limits.
+    const totalKnown = info.contentLength > 0 ? info.contentLength : 0;
+    const upstreamRange = rangeMatch
+      ? rangeMatch[2]
+        ? `bytes=${rangeMatch[1]}-${rangeMatch[2]}`
+        : `bytes=${rangeMatch[1]}-`
+      : "bytes=0-";
+
+    let upstream = await fetchUpstreamRange(info, upstreamRange, ac.signal);
+    if (upstream.status === 403 || upstream.status === 410 || upstream.status === 404) {
+      await upstream.body?.cancel().catch(() => {});
+      streamCache.delete(`${videoId}:${quality}`);
+      info = await resolveTrack(videoId, quality);
+      upstream = await fetchUpstreamRange(info, upstreamRange, ac.signal);
+    }
+    if (!upstream.ok && upstream.status !== 206) {
+      await upstream.body?.cancel().catch(() => {});
+      return sendJson(res, 502, { ok: false, error: `Upstream audio HTTP ${upstream.status}` });
+    }
+
+    const cr = upstream.headers.get("content-range") || "";
+    const crTotal = /\/(\d+)$/.exec(cr);
+    const totalLen = crTotal ? crTotal[1] : totalKnown > 0 ? String(totalKnown) : "";
+    const cl = upstream.headers.get("content-length") || totalLen;
+
+    const outHeaders = {
+      "Content-Type": upstream.headers.get("content-type") || info.mimeType,
+      "Accept-Ranges": "bytes",
+      "Cache-Control": "private, max-age=1800",
+      "X-Content-Type-Options": "nosniff",
+      "X-Relay-Client": info.clientUsed,
+    };
     if (rangeMatch) {
-      const start = Number.parseInt(rangeMatch[1], 10);
-      const reqEnd = rangeMatch[2] ? Number.parseInt(rangeMatch[2], 10) : -1;
-      const totalKnown = info.contentLength > 0 ? info.contentLength : 0;
-      const end =
-        reqEnd >= start
-          ? Math.min(reqEnd, totalKnown > 0 ? totalKnown - 1 : reqEnd)
-          : totalKnown > 0
-            ? Math.min(totalKnown - 1, start + 1_048_575)
-            : start + 1_048_575;
-
-      let upstream = await fetchRangeChunk(info, start, end, ac.signal);
-      if (upstream.status === 403 || upstream.status === 410 || upstream.status === 404) {
-        await upstream.body?.cancel().catch(() => {});
-        streamCache.delete(`${videoId}:${quality}`);
-        info = await resolveTrack(videoId, quality);
-        upstream = await fetchRangeChunk(info, start, end, ac.signal);
-      }
-      if (!upstream.ok && upstream.status !== 206) {
-        await upstream.body?.cancel().catch(() => {});
-        return sendJson(res, 502, { ok: false, error: `Upstream chunk HTTP ${upstream.status}` });
-      }
-
-      const outHeaders = {
-        "Content-Type": upstream.headers.get("content-type") || info.mimeType,
-        "Accept-Ranges": "bytes",
-        "Cache-Control": "private, max-age=1800",
-        "X-Content-Type-Options": "nosniff",
-      };
-      const cl = upstream.headers.get("content-length");
       if (cl) outHeaders["Content-Length"] = cl;
-      const cr = upstream.headers.get("content-range");
       if (cr) outHeaders["Content-Range"] = cr;
-
       res.writeHead(upstream.status, outHeaders);
-      if (!upstream.body) {
-        res.end();
-        return;
-      }
-      const reader = upstream.body.getReader();
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value && !res.destroyed) {
-          if (!res.write(value)) {
-            await new Promise((resolve) => res.once("drain", resolve));
-          }
-        }
-      }
+    } else {
+      // Client requested full track without Range: reply 200 OK with full Content-Length
+      if (totalLen) outHeaders["Content-Length"] = totalLen;
+      else if (cl) outHeaders["Content-Length"] = cl;
+      res.writeHead(200, outHeaders);
+    }
+
+    if (!upstream.body) {
       res.end();
       return;
     }
-
-    // Full-track download (no Range header): fetch in fast 512 KB Range chunks to bypass YT throttling & IOS 403s
-    let offset = 0;
-    let total = info.contentLength > 0 ? info.contentLength : 0;
-    let headersSent = false;
-
-    while (!ac.signal.aborted && (total === 0 || offset < total)) {
-      const end = total > 0 ? Math.min(total - 1, offset + CHUNK_BYTES - 1) : offset + CHUNK_BYTES - 1;
-      let chunkRes = await fetchRangeChunk(info, offset, end, ac.signal);
-      if (!headersSent && (chunkRes.status === 403 || chunkRes.status === 410 || chunkRes.status === 404)) {
-        await chunkRes.body?.cancel().catch(() => {});
-        streamCache.delete(`${videoId}:${quality}`);
-        info = await resolveTrack(videoId, quality);
-        chunkRes = await fetchRangeChunk(info, offset, end, ac.signal);
-      }
-      if (!chunkRes.ok && chunkRes.status !== 206) {
-        await chunkRes.body?.cancel().catch(() => {});
-        if (!headersSent) {
-          return sendJson(res, 502, { ok: false, error: `Upstream download chunk HTTP ${chunkRes.status}` });
+    const reader = upstream.body.getReader();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && !res.destroyed) {
+        if (!res.write(value)) {
+          await new Promise((resolve) => res.once("drain", resolve));
         }
-        break;
-      }
-
-      const cr = chunkRes.headers.get("content-range") || "";
-      const crTotal = /\/(\d+)$/.exec(cr);
-      if (crTotal) total = Number.parseInt(crTotal[1], 10);
-
-      if (!headersSent) {
-        const outHeaders = {
-          "Content-Type": chunkRes.headers.get("content-type") || info.mimeType,
-          "Accept-Ranges": "bytes",
-          "Cache-Control": "private, max-age=1800",
-          "X-Content-Type-Options": "nosniff",
-          ...(total > 0 ? { "Content-Length": String(total) } : {}),
-        };
-        res.writeHead(200, outHeaders);
-        headersSent = true;
-      }
-
-      const buf = Buffer.from(await chunkRes.arrayBuffer());
-      if (buf.length === 0) break;
-      offset += buf.length;
-      if (!res.destroyed && !res.write(buf)) {
-        await new Promise((resolve) => res.once("drain", resolve));
       }
     }
     if (!res.destroyed) res.end();
