@@ -8,13 +8,18 @@ import {
   Clock,
   CloudDownload,
   CloudOff,
+  Compass,
   Flame,
+  Headphones,
   Heart,
   Megaphone,
+  Moon,
   MoreVertical,
   Music2,
   Orbit,
+  Pause,
   Play,
+  Radio,
   RefreshCw,
   Search,
   Smartphone,
@@ -30,35 +35,50 @@ const MIX_CARDS = [
     id: "daily",
     title: "Daily Mix",
     subtitle: "Made for your taste",
-    gradient: "from-indigo-500 via-violet-500 to-purple-600",
+    glow: "rgba(124, 108, 255, 0.42)",
+    accent: "#a78bfa",
+    badge: "Personal",
+    icon: Sparkles,
     query: "",
   },
   {
     id: "focus",
     title: "Focus Mix",
     subtitle: "Deep concentration",
-    gradient: "from-sky-500 via-cyan-500 to-teal-500",
+    glow: "rgba(34, 211, 238, 0.36)",
+    accent: "#22d3ee",
+    badge: "Flow",
+    icon: Headphones,
     query: "lofi focus study chill beats",
   },
   {
     id: "workout",
     title: "Workout Mix",
     subtitle: "High energy hype",
-    gradient: "from-rose-500 via-orange-500 to-amber-500",
+    glow: "rgba(249, 115, 22, 0.40)",
+    accent: "#fb923c",
+    badge: "Energy",
+    icon: Flame,
     query: "high energy workout hype hits",
   },
   {
     id: "chill",
     title: "Chill Evening",
     subtitle: "Relax & unwind",
-    gradient: "from-purple-500 via-fuchsia-500 to-pink-500",
+    glow: "rgba(217, 70, 239, 0.36)",
+    accent: "#e879f9",
+    badge: "Mellow",
+    icon: Moon,
     query: "acoustic chill evening vibes",
   },
   {
     id: "night",
     title: "Night Drive",
     subtitle: "Late night synth",
-    gradient: "from-slate-800 via-indigo-900 to-violet-900",
+    glow: "rgba(99, 102, 241, 0.42)",
+    accent: "#818cf8",
+    badge: "Nocturne",
+    icon: Compass,
     query: "late night drive synthwave vibes",
   },
 ];
@@ -107,6 +127,8 @@ export default function HomeScreen({
     installPwa,
     playTrack,
     playQueue,
+    togglePlayPause,
+    toggleFavorite,
     webControl,
     isFeatureEnabled,
   } = useMusic();
@@ -221,11 +243,40 @@ export default function HomeScreen({
     onLaunchSearchQuery(mix.query);
   };
 
+  const spotlightItem: Track | SearchResultItem | null =
+    currentTrack ?? recentlyPlayed.at(0) ?? trending.at(0) ?? null;
+  const spotlightId = spotlightItem
+    ? "songId" in spotlightItem
+      ? spotlightItem.songId
+      : spotlightItem.videoId
+    : null;
+  const spotlightArt = spotlightItem
+    ? ("artworkUrl" in spotlightItem ? spotlightItem.artworkUrl : spotlightItem.thumbnailUrl) ||
+      "/icons/icon-512.png"
+    : "/icons/icon-512.png";
+  const spotlightIsCurrent = Boolean(spotlightId && currentTrack?.songId === spotlightId);
+  const spotlightLiked = Boolean(spotlightId && favoriteIds.has(spotlightId));
+  const spotlightLabel = spotlightIsCurrent
+    ? isPlaying
+      ? "Now Streaming"
+      : "Paused on Stage"
+    : recentlyPlayed[0]
+      ? "Jump Back In"
+      : "Trending Spotlight";
+
+  const mixArtThumbs = useMemo(() => {
+    const pool = [
+      ...recentlyPlayed.map((t) => t.artworkUrl).filter(Boolean),
+      ...trending.map((t) => t.thumbnailUrl).filter(Boolean),
+    ] as string[];
+    return Array.from(new Set(pool));
+  }, [recentlyPlayed, trending]);
+
   return (
-    <div className="space-y-7 pb-44">
-      {/* Hero Header */}
-      <header className="flex flex-wrap items-start justify-between gap-3 pt-2">
-        <div className="min-w-[10rem] grow">
+    <div className="space-y-7 pb-44 md:pb-28">
+      {/* Top Greeting & Desktop Quick-Search Bar */}
+      <header className="flex flex-wrap items-center justify-between gap-3 pt-2">
+        <div className="min-w-[10rem]">
           <p className="text-[11px] font-bold tracking-widest text-[var(--mf-accent)] uppercase">
             Infinity Stream · Music that feels
           </p>
@@ -233,12 +284,22 @@ export default function HomeScreen({
             {greeting}
             {preferences.userName ? `, ${preferences.userName}` : ""}
           </h1>
-          <p className="mt-0.5 text-xs text-[var(--mf-text-secondary)]">
-            Continue where you left off.
-          </p>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2.5">
+          {/* Desktop Quick Search Trigger Pill */}
+          <button
+            type="button"
+            onClick={() => onNavigate("search")}
+            className="mf-glass hidden w-60 items-center justify-between gap-2 rounded-full px-4 py-2.5 text-left text-xs text-[var(--mf-text-secondary)] transition hover:border-[var(--mf-accent)]/45 hover:text-[var(--mf-text)] lg:flex xl:w-72"
+          >
+            <span className="inline-flex items-center gap-2 truncate">
+              <Search className="h-3.5 w-3.5 shrink-0 text-[var(--mf-accent)]" />
+              <span className="truncate">Search songs, artists…</span>
+            </span>
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-60" />
+          </button>
+
           {canInstallPwa && (
             <button
               type="button"
@@ -285,10 +346,13 @@ export default function HomeScreen({
           <button
             type="button"
             onClick={() => setShowProfile(true)}
-            className="mf-glass flex h-10 w-10 items-center justify-center rounded-full text-[var(--mf-accent)] transition hover:scale-105"
+            className="mf-glass flex h-10 items-center gap-2 rounded-full px-2.5 text-[var(--mf-accent)] transition hover:scale-[1.03] md:px-3.5"
             title="Profile & Listening Stats"
           >
-            <User className="h-4 w-4" />
+            <User className="h-4 w-4 shrink-0" />
+            <span className="hidden text-xs font-bold text-[var(--mf-text)] md:inline">
+              {profileStats.todayPlayed > 0 ? `${profileStats.todayPlayed} today` : "Stats"}
+            </span>
           </button>
         </div>
       </header>
@@ -320,61 +384,181 @@ export default function HomeScreen({
         </div>
       )}
 
-      {/* Quick Actions Grid */}
-      <section
-        className={`grid grid-cols-2 gap-3 ${
-          isFeatureEnabled("downloads") ? "lg:grid-cols-4" : "lg:grid-cols-3"
-        }`}
-      >
-        {[
-          {
-            title: "Search",
-            subtitle: "Find songs instantly",
-            icon: Search,
-            accent: "text-[var(--mf-accent)] bg-[var(--mf-accent)]/15",
-            onClick: () => onNavigate("search"),
-          },
-          {
-            title: "Favorites",
-            subtitle: `${favoriteTracks.length} liked songs`,
-            icon: Heart,
-            accent: "text-rose-400 bg-rose-500/15",
-            onClick: () => onNavigate("library", "FAVORITES"),
-          },
-          {
-            title: "Library",
-            subtitle: `${tracks.length} songs · ${playlists.length} playlists`,
-            icon: Music2,
-            accent: "text-[var(--mf-accent)] bg-[var(--mf-accent)]/15",
-            onClick: () => onNavigate("library"),
-          },
-          ...(isFeatureEnabled("downloads")
-            ? [
-                {
-                  title: "Downloads",
-                  subtitle: `${offlineTracks.length} offline tracks`,
-                  icon: CloudDownload,
-                  accent: "text-cyan-400 bg-cyan-500/15",
-                  onClick: () => onNavigate("downloads"),
-                },
-              ]
-            : []),
-        ].map((card) => (
-          <button
-            key={card.title}
-            type="button"
-            onClick={card.onClick}
-            className="mf-glass mf-glass-hover flex items-center gap-3 rounded-2xl p-3.5 text-left active:scale-[0.98]"
-          >
-            <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${card.accent}`}>
-              <card.icon className="h-5 w-5" />
+      {/* Bento Hero: Live Spotlight Stage + Quick 2x2 Action Deck */}
+      <section className="grid grid-cols-1 gap-3.5 lg:grid-cols-12 lg:gap-4">
+        {/* Featured Spotlight Card */}
+        <div className="mf-always-dark relative overflow-hidden rounded-3xl border border-white/15 bg-[#0e0f18] p-5 text-white shadow-[0_24px_60px_-15px_rgba(0,0,0,0.65)] lg:col-span-7 xl:col-span-8">
+          {/* Blurred Album Art Backdrop Bleed */}
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={spotlightArt}
+            alt=""
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 h-full w-full scale-125 object-cover opacity-40 blur-3xl saturate-150"
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#090a12]/90 via-[#090a12]/72 to-[#090a12]/48"
+          />
+
+          <div className="relative flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+            <div className="flex min-w-0 flex-1 items-center gap-4 sm:gap-5">
+              <div className="relative h-20 w-20 shrink-0 overflow-hidden rounded-2xl border border-white/20 bg-white/5 shadow-2xl sm:h-28 sm:w-28">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={spotlightArt}
+                  alt={spotlightItem?.title || "Infinity Stream"}
+                  className="h-full w-full object-cover"
+                />
+                {spotlightIsCurrent && isPlaying && (
+                  <div className="absolute right-2 bottom-2 flex h-6 items-end gap-0.5 rounded-full bg-black/65 px-2 py-1 backdrop-blur-md">
+                    {[10, 16, 12].map((h, i) => (
+                      <span
+                        key={i}
+                        className="w-0.5 animate-pulse rounded-full bg-emerald-400"
+                        style={{ height: `${h}px`, animationDelay: `${i * 140}ms` }}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="min-w-0 flex-1">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 text-[10px] font-extrabold tracking-widest text-cyan-300 uppercase backdrop-blur-md">
+                  <Sparkles className="h-3 w-3" />
+                  {spotlightLabel}
+                </span>
+                <h2 className="mt-2 truncate text-xl font-black tracking-tight sm:text-2xl">
+                  {spotlightItem ? spotlightItem.title : "Ready to Stream"}
+                </h2>
+                <p className="mt-0.5 truncate text-xs font-medium text-white/75 sm:text-sm">
+                  {spotlightItem
+                    ? spotlightItem.artist
+                    : "Search any song or pick a mix below"}
+                </p>
+
+                <div className="mt-3.5 flex flex-wrap items-center gap-2">
+                  {spotlightItem ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (spotlightIsCurrent) void togglePlayPause();
+                          else void playTrack(spotlightItem, { autoFillUpNext: true });
+                        }}
+                        className="inline-flex items-center gap-2 rounded-full bg-white px-4 py-2 text-xs font-extrabold text-black shadow-xl transition hover:scale-[1.03] active:scale-95"
+                      >
+                        {spotlightIsCurrent && isPlaying ? (
+                          <>
+                            <Pause className="h-3.5 w-3.5 fill-current" /> Pause
+                          </>
+                        ) : (
+                          <>
+                            <Play className="h-3.5 w-3.5 translate-x-[1px] fill-current" />
+                            {spotlightIsCurrent ? "Resume" : "Play Now"}
+                          </>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => void playTrack(spotlightItem, { autoFillUpNext: true })}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-3.5 py-2 text-xs font-bold text-white backdrop-blur-md transition hover:bg-white/20"
+                      >
+                        <Radio className="h-3.5 w-3.5 text-cyan-300" />
+                        Infinite Radio
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => void toggleFavorite(spotlightItem)}
+                        aria-label="Toggle favorite"
+                        className="flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-white/10 transition hover:bg-white/20"
+                      >
+                        <Heart
+                          className={`h-4 w-4 ${spotlightLiked ? "fill-rose-500 text-rose-500" : "text-white"}`}
+                        />
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate("search")}
+                      className="inline-flex items-center gap-2 rounded-full bg-white px-4 py-2 text-xs font-extrabold text-black shadow-xl transition hover:scale-[1.03]"
+                    >
+                      <Search className="h-3.5 w-3.5" /> Explore Music
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
-            <div className="min-w-0">
-              <p className="text-xs font-extrabold">{card.title}</p>
-              <p className="truncate text-[11px] text-[var(--mf-text-tertiary)]">{card.subtitle}</p>
-            </div>
-          </button>
-        ))}
+          </div>
+        </div>
+
+        {/* Right Bento: 2x2 Quick Shortcuts */}
+        <div className="grid grid-cols-2 gap-2.5 lg:col-span-5 xl:col-span-4">
+          {[
+            {
+              title: "Search",
+              subtitle: "Find songs",
+              icon: Search,
+              accent: "text-[var(--mf-accent)] bg-[var(--mf-accent)]/15 border-[var(--mf-accent)]/25",
+              onClick: () => onNavigate("search"),
+            },
+            {
+              title: "Favorites",
+              subtitle: `${favoriteTracks.length} liked`,
+              icon: Heart,
+              accent: "text-rose-400 bg-rose-500/15 border-rose-500/25",
+              onClick: () => onNavigate("library", "FAVORITES"),
+            },
+            {
+              title: "Library",
+              subtitle: `${tracks.length} songs · ${playlists.length} lists`,
+              icon: Music2,
+              accent: "text-violet-400 bg-violet-500/15 border-violet-500/25",
+              onClick: () => onNavigate("library"),
+            },
+            ...(isFeatureEnabled("downloads")
+              ? [
+                  {
+                    title: "Downloads",
+                    subtitle: `${offlineTracks.length} offline`,
+                    icon: CloudDownload,
+                    accent: "text-cyan-400 bg-cyan-500/15 border-cyan-500/25",
+                    onClick: () => onNavigate("downloads"),
+                  },
+                ]
+              : [
+                  {
+                    title: "Time Machine",
+                    subtitle: `${profileStats.totalPlayed} plays`,
+                    icon: Clock,
+                    accent: "text-amber-400 bg-amber-500/15 border-amber-500/25",
+                    onClick: () => onNavigate("timemachine"),
+                  },
+                ]),
+          ].map((card) => (
+            <button
+              key={card.title}
+              type="button"
+              onClick={card.onClick}
+              className="group mf-glass mf-glass-hover flex items-center gap-3 rounded-2xl p-3.5 text-left active:scale-[0.98]"
+            >
+              <div
+                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition group-hover:scale-105 ${card.accent}`}
+              >
+                <card.icon className="h-4 w-4" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-xs font-extrabold">{card.title}</p>
+                <p className="truncate text-[11px] text-[var(--mf-text-tertiary)]">
+                  {card.subtitle}
+                </p>
+              </div>
+            </button>
+          ))}
+        </div>
       </section>
 
       {/* Continue Listening */}
@@ -409,22 +593,27 @@ export default function HomeScreen({
                       void playTrack(track);
                     }
                   }}
-                  className={`mf-glass flex cursor-pointer items-center gap-3 rounded-2xl p-3 transition hover:bg-white/10 ${
-                    active ? "ring-1 ring-[var(--mf-accent)]/50" : ""
+                  className={`group mf-glass mf-glass-hover flex cursor-pointer items-center gap-3.5 rounded-2xl p-3 ${
+                    active ? "ring-1 ring-[var(--mf-accent)]/55" : ""
                   }`}
                 >
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={track.artworkUrl || "/icons/icon-192.png"}
-                    alt={track.title}
-                    className="h-12 w-12 shrink-0 rounded-xl object-cover"
-                  />
+                  <div className="relative h-12 w-12 shrink-0 overflow-hidden rounded-xl border border-white/10">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={track.artworkUrl || "/icons/icon-192.png"}
+                      alt={track.title}
+                      className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                    />
+                    <div className="absolute inset-0 flex items-center justify-center bg-black/35 opacity-0 transition group-hover:opacity-100">
+                      <Play className="h-4 w-4 translate-x-[1px] fill-current text-white" />
+                    </div>
+                  </div>
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-xs font-bold">{track.title}</p>
                     <p className="truncate text-[11px] text-[var(--mf-text-secondary)]">{track.artist}</p>
                     <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-white/10">
                       <div
-                        className="h-full rounded-full bg-[var(--mf-accent)]"
+                        className="h-full rounded-full bg-gradient-to-r from-[var(--mf-accent)] to-[var(--mf-tertiary)]"
                         style={{ width: `${pct}%` }}
                       />
                     </div>
@@ -442,7 +631,7 @@ export default function HomeScreen({
                       type="button"
                       aria-label={`Play ${track.title}`}
                       onClick={() => void playTrack(track)}
-                      className="flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-[var(--mf-accent)]"
+                      className="flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-[var(--mf-accent)] transition group-hover:bg-[var(--mf-accent)] group-hover:text-white"
                     >
                       {active && isPlaying ? (
                         <Sparkles className="h-4 w-4 animate-pulse" />
@@ -458,38 +647,70 @@ export default function HomeScreen({
         </section>
       )}
 
-      {/* Mixes For You */}
+      {/* Atmospheric Mixes For You */}
       <section className="space-y-3">
         <div className="flex items-center justify-between">
           <h2 className="text-lg font-extrabold tracking-tight">Mixes For You</h2>
           <span className="text-[11px] font-semibold text-[var(--mf-text-tertiary)]">
-            Instant Radio
+            Curated Instant Radio
           </span>
         </div>
         <div className="flex gap-3 overflow-x-auto pb-2 md:grid md:grid-cols-5 md:overflow-visible md:pb-0">
-          {MIX_CARDS.map((mix) => (
-            <button
-              key={mix.id}
-              type="button"
-              onClick={() => void handleMixClick(mix)}
-              className={`group relative flex h-44 w-40 shrink-0 flex-col justify-between overflow-hidden rounded-3xl border border-white/20 bg-gradient-to-br ${mix.gradient} p-4 text-left text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_16px_32px_-12px_rgba(0,0,0,0.65)] transition duration-200 hover:-translate-y-1 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.45),0_20px_40px_-10px_rgba(124,108,255,0.45)] active:scale-[0.98] md:w-auto`}
-            >
-              <div className="pointer-events-none absolute -top-10 -right-10 h-28 w-28 rounded-full bg-white/18 blur-xl transition group-hover:scale-125" />
-              <div className="pointer-events-none absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-black/45 via-black/15 to-transparent" />
-              <div className="relative flex items-center justify-between">
-                <div className="flex h-9 w-9 items-center justify-center rounded-2xl border border-white/25 bg-white/15 backdrop-blur-md">
-                  <Music2 className="h-4 w-4" />
+          {MIX_CARDS.map((mix, i) => {
+            const thumb = mixArtThumbs[i];
+            const MixIcon = mix.icon;
+            return (
+              <button
+                key={mix.id}
+                type="button"
+                onClick={() => void handleMixClick(mix)}
+                className="mf-always-dark group relative flex h-44 w-40 shrink-0 flex-col justify-between overflow-hidden rounded-3xl border border-white/15 bg-[#10111a] p-4 text-left text-white shadow-[0_20px_40px_-14px_rgba(0,0,0,0.7)] transition duration-200 hover:-translate-y-1 hover:border-white/30 active:scale-[0.98] md:w-auto lg:h-48"
+                style={{
+                  backgroundImage: `radial-gradient(circle at 18% 15%, ${mix.glow}, transparent 68%), radial-gradient(circle at 90% 95%, ${mix.glow}, transparent 60%)`,
+                }}
+              >
+                {thumb && (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={thumb}
+                    alt=""
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -top-2 -right-2 h-24 w-24 rounded-full object-cover opacity-25 blur-sm transition duration-300 group-hover:scale-110 group-hover:opacity-40"
+                  />
+                )}
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-black/75 via-black/30 to-transparent"
+                />
+
+                <div className="relative flex items-center justify-between">
+                  <div
+                    className="flex h-9 w-9 items-center justify-center rounded-2xl border border-white/20 bg-white/10 backdrop-blur-md"
+                    style={{ color: mix.accent }}
+                  >
+                    <MixIcon className="h-4 w-4" />
+                  </div>
+                  <div
+                    className="flex h-8 w-8 items-center justify-center rounded-full text-black opacity-0 shadow-lg transition duration-200 group-hover:opacity-100"
+                    style={{ backgroundColor: mix.accent }}
+                  >
+                    <Play className="h-3.5 w-3.5 translate-x-[1px] fill-current" />
+                  </div>
                 </div>
-                <div className="flex h-8 w-8 items-center justify-center rounded-full bg-white/20 opacity-0 backdrop-blur-md transition group-hover:opacity-100">
-                  <Play className="h-3.5 w-3.5 translate-x-[1px] fill-current" />
+
+                <div className="relative">
+                  <span
+                    className="inline-block rounded-full bg-white/10 px-2 py-0.5 text-[9px] font-extrabold tracking-widest uppercase backdrop-blur-md"
+                    style={{ color: mix.accent }}
+                  >
+                    {mix.badge}
+                  </span>
+                  <p className="mt-1.5 text-sm font-extrabold tracking-tight">{mix.title}</p>
+                  <p className="mt-0.5 text-[11px] font-medium text-white/70">{mix.subtitle}</p>
                 </div>
-              </div>
-              <div className="relative">
-                <p className="text-sm font-extrabold tracking-tight drop-shadow-xs">{mix.title}</p>
-                <p className="mt-0.5 text-[11px] font-medium text-white/80">{mix.subtitle}</p>
-              </div>
-            </button>
-          ))}
+              </button>
+            );
+          })}
         </div>
       </section>
 
@@ -507,7 +728,7 @@ export default function HomeScreen({
             </button>
           </div>
           <div className="flex gap-3 overflow-x-auto pb-2">
-            {recentlyPlayed.slice(0, 10).map((track) => (
+            {recentlyPlayed.slice(0, 12).map((track) => (
               <div
                 key={track.songId}
                 role="button"
@@ -519,16 +740,21 @@ export default function HomeScreen({
                     void playTrack(track);
                   }
                 }}
-                className="mf-glass w-32 shrink-0 cursor-pointer rounded-2xl p-2 transition hover:bg-white/10"
+                className="group mf-glass mf-glass-hover w-36 shrink-0 cursor-pointer rounded-2xl p-2.5 sm:w-40"
               >
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={track.artworkUrl || "/icons/icon-192.png"}
-                  alt={track.title}
-                  className="aspect-square w-full rounded-xl object-cover"
-                />
-                <p className="mt-2 truncate text-xs font-bold">{track.title}</p>
-                <p className="truncate text-[10px] text-[var(--mf-text-tertiary)]">{track.artist}</p>
+                <div className="relative aspect-square w-full overflow-hidden rounded-xl border border-white/10">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={track.artworkUrl || "/icons/icon-192.png"}
+                    alt={track.title}
+                    className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                  />
+                  <div className="absolute right-2 bottom-2 flex h-8 w-8 translate-y-1 items-center justify-center rounded-full bg-[var(--mf-accent)] text-white opacity-0 shadow-xl transition duration-200 group-hover:translate-y-0 group-hover:opacity-100">
+                    <Play className="h-3.5 w-3.5 translate-x-[1px] fill-current" />
+                  </div>
+                </div>
+                <p className="mt-2.5 truncate text-xs font-bold">{track.title}</p>
+                <p className="truncate text-[10.5px] text-[var(--mf-text-tertiary)]">{track.artist}</p>
               </div>
             ))}
           </div>
@@ -552,7 +778,7 @@ export default function HomeScreen({
               </button>
             </div>
             <div className="flex gap-3 overflow-x-auto pb-2">
-              {plTracks.slice(0, 10).map((track, idx) => (
+              {plTracks.slice(0, 12).map((track, idx) => (
                 <div
                   key={track.songId}
                   role="button"
@@ -564,16 +790,21 @@ export default function HomeScreen({
                       void playQueue(plTracks, idx);
                     }
                   }}
-                  className="mf-glass w-32 shrink-0 cursor-pointer rounded-2xl p-2 transition hover:bg-white/10"
+                  className="group mf-glass mf-glass-hover w-36 shrink-0 cursor-pointer rounded-2xl p-2.5 sm:w-40"
                 >
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={track.artworkUrl || "/icons/icon-192.png"}
-                    alt={track.title}
-                    className="aspect-square w-full rounded-xl object-cover"
-                  />
-                  <p className="mt-2 truncate text-xs font-bold">{track.title}</p>
-                  <p className="truncate text-[10px] text-[var(--mf-text-tertiary)]">{track.artist}</p>
+                  <div className="relative aspect-square w-full overflow-hidden rounded-xl border border-white/10">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={track.artworkUrl || "/icons/icon-192.png"}
+                      alt={track.title}
+                      className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                    />
+                    <div className="absolute right-2 bottom-2 flex h-8 w-8 translate-y-1 items-center justify-center rounded-full bg-[var(--mf-accent)] text-white opacity-0 shadow-xl transition duration-200 group-hover:translate-y-0 group-hover:opacity-100">
+                      <Play className="h-3.5 w-3.5 translate-x-[1px] fill-current" />
+                    </div>
+                  </div>
+                  <p className="mt-2.5 truncate text-xs font-bold">{track.title}</p>
+                  <p className="truncate text-[10.5px] text-[var(--mf-text-tertiary)]">{track.artist}</p>
                 </div>
               ))}
             </div>
@@ -599,9 +830,9 @@ export default function HomeScreen({
         </div>
 
         {trendingLoading ? (
-          <div className="space-y-2">
+          <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
             {[1, 2, 3, 4].map((n) => (
-              <div key={n} className="mf-glass h-14 animate-pulse rounded-2xl" />
+              <div key={n} className="mf-glass h-16 animate-pulse rounded-2xl" />
             ))}
           </div>
         ) : trendingError ? (
@@ -637,9 +868,11 @@ export default function HomeScreen({
                 >
                   <span
                     className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-xl text-xs font-extrabold ${
-                      idx < 3
-                        ? "bg-[var(--mf-accent)]/20 text-[var(--mf-accent)] ring-1 ring-[var(--mf-accent)]/35"
-                        : "bg-white/5 text-[var(--mf-text-tertiary)]"
+                      idx === 0
+                        ? "bg-amber-400/20 text-amber-400 ring-1 ring-amber-400/35"
+                        : idx < 3
+                          ? "bg-[var(--mf-accent)]/20 text-[var(--mf-accent)] ring-1 ring-[var(--mf-accent)]/35"
+                          : "bg-white/5 text-[var(--mf-text-tertiary)]"
                     }`}
                   >
                     {idx + 1}
@@ -659,6 +892,11 @@ export default function HomeScreen({
                     <p className="truncate text-xs font-bold">{item.title}</p>
                     <p className="truncate text-[11px] text-[var(--mf-text-secondary)]">{item.artist}</p>
                   </div>
+                  {item.durationText && (
+                    <span className="hidden text-[11px] font-medium tabular-nums text-[var(--mf-text-tertiary)] sm:inline">
+                      {item.durationText}
+                    </span>
+                  )}
                   <button
                     type="button"
                     aria-label={`More options for ${item.title}`}
@@ -685,7 +923,7 @@ export default function HomeScreen({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-3xl border border-[var(--mf-border)] bg-[var(--mf-dialog)] p-5 shadow-2xl"
+            className="w-full max-w-md rounded-3xl border border-[var(--mf-border)] bg-[var(--mf-dialog)] p-5 text-[var(--mf-text)] shadow-2xl"
           >
             <div className="mb-4 flex items-center justify-between">
               <h3 className="text-base font-extrabold">Notifications</h3>
@@ -703,7 +941,7 @@ export default function HomeScreen({
                   type="button"
                   aria-label="Close notifications"
                   onClick={() => setShowNotifs(false)}
-                  className="rounded-full p-1 hover:bg-white/10"
+                  className="rounded-full p-1 hover:bg-[var(--mf-text)]/10"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -718,7 +956,7 @@ export default function HomeScreen({
                 {notifications.map((n) => (
                   <div
                     key={n.id}
-                    className="rounded-2xl border border-[var(--mf-border)] bg-white/5 p-3"
+                    className="rounded-2xl border border-[var(--mf-border)] bg-[var(--mf-text)]/[0.05] p-3"
                   >
                     <p className="text-xs font-bold">{n.title}</p>
                     <p className="mt-0.5 text-[11px] text-[var(--mf-text-secondary)]">{n.message}</p>
@@ -738,7 +976,7 @@ export default function HomeScreen({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-3xl border border-[var(--mf-border)] bg-[var(--mf-dialog)] p-6 text-center shadow-2xl"
+            className="w-full max-w-sm rounded-3xl border border-[var(--mf-border)] bg-[var(--mf-dialog)] p-6 text-center text-[var(--mf-text)] shadow-2xl"
           >
             <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-gradient-to-br from-[var(--mf-accent)] to-[var(--mf-tertiary)] text-white shadow-lg">
               <User className="h-8 w-8" />
@@ -753,13 +991,13 @@ export default function HomeScreen({
                 Listening All-Time
               </p>
               <div className="grid grid-cols-2 gap-2.5">
-                <div className="rounded-2xl border border-[var(--mf-border)] bg-white/5 p-3 text-center">
+                <div className="rounded-2xl border border-[var(--mf-border)] bg-[var(--mf-text)]/[0.05] p-3 text-center">
                   <p className="text-xl font-extrabold text-[var(--mf-accent)]">
                     {profileStats.totalPlayed}
                   </p>
                   <p className="text-[11px] text-[var(--mf-text-secondary)]">Songs played</p>
                 </div>
-                <div className="rounded-2xl border border-[var(--mf-border)] bg-white/5 p-3 text-center">
+                <div className="rounded-2xl border border-[var(--mf-border)] bg-[var(--mf-text)]/[0.05] p-3 text-center">
                   <p className="text-xl font-extrabold text-amber-400">{profileStats.totalTime}</p>
                   <p className="text-[11px] text-[var(--mf-text-secondary)]">Time listened</p>
                 </div>
@@ -769,13 +1007,13 @@ export default function HomeScreen({
                 Today
               </p>
               <div className="grid grid-cols-2 gap-2.5">
-                <div className="rounded-2xl border border-[var(--mf-border)] bg-white/5 p-3 text-center">
+                <div className="rounded-2xl border border-[var(--mf-border)] bg-[var(--mf-text)]/[0.05] p-3 text-center">
                   <p className="text-xl font-extrabold text-[var(--mf-accent)]">
                     {profileStats.todayPlayed}
                   </p>
                   <p className="text-[11px] text-[var(--mf-text-secondary)]">Songs played</p>
                 </div>
-                <div className="rounded-2xl border border-[var(--mf-border)] bg-white/5 p-3 text-center">
+                <div className="rounded-2xl border border-[var(--mf-border)] bg-[var(--mf-text)]/[0.05] p-3 text-center">
                   <p className="text-xl font-extrabold text-cyan-400">{profileStats.todayTime}</p>
                   <p className="text-[11px] text-[var(--mf-text-secondary)]">Time listened</p>
                 </div>
@@ -785,7 +1023,7 @@ export default function HomeScreen({
             <button
               type="button"
               onClick={() => setShowProfile(false)}
-              className="mt-5 w-full rounded-2xl border border-[var(--mf-border)] py-2.5 text-xs font-bold text-[var(--mf-text-secondary)] hover:bg-white/5"
+              className="mt-5 w-full rounded-2xl border border-[var(--mf-border)] py-2.5 text-xs font-bold text-[var(--mf-text-secondary)] hover:bg-[var(--mf-text)]/[0.06]"
             >
               Close
             </button>
