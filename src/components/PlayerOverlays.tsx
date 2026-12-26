@@ -27,23 +27,28 @@ export function AddToPlaylistModal({
 }) {
   const { playlists, createPlaylist, addTrackToPlaylist, removeTrackFromPlaylist, pushNotification } = useMusic();
   const [newName, setNewName] = useState("");
+  const [creating, setCreating] = useState(false);
   if (!track) return null;
 
   const songId = "playCount" in track ? track.songId : track.videoId;
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newName.trim()) return;
+    const clean = newName.trim();
+    if (!clean || creating) return;
+    setCreating(true);
     try {
-      const pl = await createPlaylist(newName.trim());
-      await addTrackToPlaylist(pl.id, track);
+      const pl = await createPlaylist(clean, track);
       setNewName("");
+      pushNotification("Playlist Created", `Added "${track.title}" to ${pl.name}.`, "SUCCESS");
     } catch (err) {
       pushNotification(
         "Playlist Error",
         err instanceof Error ? err.message : "Could not create playlist.",
         "ERROR",
       );
+    } finally {
+      setCreating(false);
     }
   };
 
@@ -54,14 +59,19 @@ export function AddToPlaylistModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md rounded-3xl border border-[var(--mf-border)] bg-[var(--mf-dialog)] p-5 shadow-2xl"
+        className="w-full max-w-md rounded-3xl border border-[var(--mf-border)] bg-[var(--mf-dialog)] p-5 text-[var(--mf-text)] shadow-2xl"
       >
-        <div className="mb-4 flex items-center justify-between">
-          <div>
+        <div className="mb-4 flex items-center justify-between gap-3">
+          <div className="min-w-0 flex-1">
             <h3 className="text-base font-extrabold">Add to Playlist</h3>
             <p className="truncate text-xs text-[var(--mf-text-secondary)]">{track.title}</p>
           </div>
-          <button type="button" onClick={onClose} aria-label="Close" className="rounded-full p-1.5 hover:bg-white/10">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="rounded-full p-1.5 hover:bg-[var(--mf-text)]/10"
+          >
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -71,17 +81,18 @@ export function AddToPlaylistModal({
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
             placeholder="New playlist name…"
-            className="min-w-0 flex-1 rounded-2xl border border-[var(--mf-border)] bg-white/5 px-3.5 py-2 text-xs outline-none focus:border-[var(--mf-accent)]"
+            className="min-w-0 flex-1 rounded-2xl border border-[var(--mf-border)] bg-[var(--mf-text)]/[0.06] px-3.5 py-2 text-xs text-[var(--mf-text)] outline-none placeholder:text-[var(--mf-text-tertiary)] focus:border-[var(--mf-accent)]"
           />
           <button
             type="submit"
-            className="inline-flex items-center gap-1 rounded-2xl bg-[var(--mf-accent)] px-4 py-2 text-xs font-bold text-white"
+            disabled={creating || !newName.trim()}
+            className="inline-flex shrink-0 items-center gap-1 rounded-2xl bg-[var(--mf-accent)] px-4 py-2 text-xs font-bold text-white transition hover:brightness-110 disabled:opacity-50"
           >
-            <Plus className="h-3.5 w-3.5" /> Create
+            <Plus className="h-3.5 w-3.5" /> {creating ? "Saving…" : "Create"}
           </button>
         </form>
 
-        <div className="max-h-60 space-y-2 overflow-y-auto">
+        <div className="max-h-60 space-y-2 overflow-y-auto pr-1">
           {playlists.length === 0 ? (
             <p className="py-6 text-center text-xs text-[var(--mf-text-tertiary)]">
               No playlists yet. Create one above!
@@ -93,22 +104,25 @@ export function AddToPlaylistModal({
                 <button
                   key={pl.id}
                   type="button"
-                  onClick={() =>
-                    void (hasTrack
-                      ? removeTrackFromPlaylist(pl.id, songId)
-                      : addTrackToPlaylist(pl.id, track))
-                  }
-                  className="flex w-full items-center justify-between rounded-2xl border border-[var(--mf-border)] bg-white/5 px-3.5 py-2.5 text-left transition hover:bg-white/10"
+                  onClick={() => {
+                    if (hasTrack) {
+                      void removeTrackFromPlaylist(pl.id, songId);
+                    } else {
+                      void addTrackToPlaylist(pl.id, track);
+                      pushNotification("Added to Playlist", `"${track.title}" → ${pl.name}`, "SUCCESS");
+                    }
+                  }}
+                  className="flex w-full items-center justify-between rounded-2xl border border-[var(--mf-border)] bg-[var(--mf-text)]/[0.05] px-3.5 py-2.5 text-left transition hover:bg-[var(--mf-text)]/[0.11]"
                 >
-                  <div>
-                    <p className="text-xs font-bold">{pl.name}</p>
+                  <div className="min-w-0 flex-1 pr-2">
+                    <p className="truncate text-xs font-bold">{pl.name}</p>
                     <p className="text-[11px] text-[var(--mf-text-secondary)]">
                       {pl.trackIds.length} track{pl.trackIds.length === 1 ? "" : "s"}
                     </p>
                   </div>
                   <div
-                    className={`flex h-6 w-6 items-center justify-center rounded-full ${
-                      hasTrack ? "bg-[var(--mf-accent)] text-white" : "bg-white/10 text-transparent"
+                    className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full ${
+                      hasTrack ? "bg-[var(--mf-accent)] text-white" : "bg-[var(--mf-text)]/10 text-transparent"
                     }`}
                   >
                     <Check className="h-3.5 w-3.5" />

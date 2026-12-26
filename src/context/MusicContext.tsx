@@ -229,7 +229,7 @@ interface MusicContextValue {
   toggleShuffle: () => void;
   cycleRepeat: () => void;
   toggleFavorite: (item: Track | SearchResultItem) => Promise<void>;
-  createPlaylist: (name: string) => Promise<Playlist>;
+  createPlaylist: (name: string, initialTrack?: Track | SearchResultItem) => Promise<Playlist>;
   renamePlaylist: (playlistId: string, name: string) => Promise<void>;
   duplicatePlaylist: (playlistId: string) => Promise<void>;
   deletePlaylist: (playlistId: string) => Promise<void>;
@@ -330,6 +330,9 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
   const queueRef = useRef<Track[]>([]);
   const indexRef = useRef<number>(-1);
   const tracksRef = useRef<Track[]>([]);
+  const playlistsRef = useRef<Playlist[]>([]);
+  const favoriteIdsRef = useRef<Set<string>>(new Set());
+  const eventsRef = useRef<ListeningEvent[]>([]);
   const prefsRef = useRef<UserPreferences>(preferences);
   const shuffleRef = useRef(shuffle);
   const repeatRef = useRef(repeatMode);
@@ -355,6 +358,18 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     tracksRef.current = tracks;
   }, [tracks]);
+
+  useEffect(() => {
+    playlistsRef.current = playlists;
+  }, [playlists]);
+
+  useEffect(() => {
+    favoriteIdsRef.current = favoriteIds;
+  }, [favoriteIds]);
+
+  useEffect(() => {
+    eventsRef.current = events;
+  }, [events]);
 
   useEffect(() => {
     prefsRef.current = preferences;
@@ -450,13 +465,13 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
       if (!u) return;
       void pushCloudLibrarySnapshot(u.uid, {
         tracks: override?.tracks ?? tracksRef.current,
-        favoriteIds: Array.from(override?.favoriteIds ?? favoriteIds),
-        playlists: override?.playlists ?? playlists,
-        events: override?.events ?? events,
+        favoriteIds: Array.from(override?.favoriteIds ?? favoriteIdsRef.current),
+        playlists: override?.playlists ?? playlistsRef.current,
+        events: override?.events ?? eventsRef.current,
         preferences: override?.preferences ?? prefsRef.current,
       }).catch(() => {});
     },
-    [events, favoriteIds, playlists],
+    [],
   );
 
   const refreshMasterState = useCallback(async () => {
@@ -590,9 +605,14 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
 
       void loadInitialLibrarySnapshot()
         .then((snap) => {
+          tracksRef.current = snap.tracks;
           setTracks(snap.tracks);
-          setFavoriteIds(new Set(snap.favoriteIds));
+          const favSet = new Set(snap.favoriteIds);
+          favoriteIdsRef.current = favSet;
+          setFavoriteIds(favSet);
+          playlistsRef.current = snap.playlists;
           setPlaylists(snap.playlists);
+          eventsRef.current = snap.events;
           setEvents(snap.events);
           setSearchHistory(snap.searchHistory);
           setOfflineTracks(snap.offlineMeta);
@@ -665,9 +685,12 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
             });
           }
           if (Array.isArray(snap.favoriteIds)) {
-            setFavoriteIds(new Set(snap.favoriteIds));
+            const favSet = new Set(snap.favoriteIds);
+            favoriteIdsRef.current = favSet;
+            setFavoriteIds(favSet);
           }
           if (Array.isArray(snap.playlists)) {
+            playlistsRef.current = snap.playlists;
             setPlaylists(snap.playlists);
             void Promise.all(snap.playlists.map((p) => dbStore.putPlaylist(p)));
           }
@@ -1274,12 +1297,17 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
 
   const toggleFavorite = useCallback(
     async (item: Track | SearchResultItem) => {
-      const track = toTrack(item, tracksRef.current.find((t) => t.songId === ("playCount" in item ? item.songId : item.videoId)));
+      const itemId = "playCount" in item ? item.songId : item.videoId;
+      const track = toTrack(item, tracksRef.current.find((t) => t.songId === itemId));
+      const nextTracks = tracksRef.current.some((t) => t.songId === track.songId)
+        ? tracksRef.current
+        : [track, ...tracksRef.current];
+      tracksRef.current = nextTracks;
+      setTracks(nextTracks);
       await dbStore.upsertTrack(track);
-      setTracks((prev) => (prev.some((t) => t.songId === track.songId) ? prev : [track, ...prev]));
 
-      const isFav = favoriteIds.has(track.songId);
-      const nextSet = new Set(favoriteIds);
+      const isFav = favoriteIdsRef.current.has(track.songId);
+      const nextSet = new Set(favoriteIdsRef.current);
       if (isFav) {
         nextSet.delete(track.songId);
         await dbStore.removeFavorite(track.songId);
@@ -1290,46 +1318,67 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
           void downloadTrackOffline(track);
         }
       }
+      favoriteIdsRef.current = nextSet;
       setFavoriteIds(nextSet);
-      syncToCloud({ favoriteIds: nextSet });
+      syncToCloud({ favoriteIds: nextSet, tracks: nextTracks });
     },
-    [downloadTrackOffline, favoriteIds, syncToCloud],
+    [downloadTrackOffline, syncToCloud],
   );
 
   const createPlaylist = useCallback(
-    async (name: string) => {
+    async (name: string, initialTrack?: Track | SearchResultItem) => {
+      let nextTracks = tracksRef.current;
+      const initialIds: string[] = [];
+      if (initialTrack) {
+        const initId = "playCount" in initialTrack ? initialTrack.songId : initialTrack.videoId;
+        const track = toTrack(
+          initialTrack,
+          tracksRef.current.find((t) => t.songId === initId),
+        );
+        if (!tracksRef.current.some((t) => t.songId === track.songId)) {
+          nextTracks = [track, ...tracksRef.current];
+          tracksRef.current = nextTracks;
+          setTracks(nextTracks);
+        }
+        await dbStore.upsertTrack(track);
+        initialIds.push(track.songId);
+      }
+
+      const now = Date.now();
       const pl: Playlist = {
-        id: `pl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        id: `pl_${now}_${Math.random().toString(36).slice(2, 6)}`,
         name: name.trim() || "Untitled Playlist",
-        trackIds: [],
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
+        trackIds: initialIds,
+        createdAt: now,
+        updatedAt: now,
       };
-      await dbStore.putPlaylist(pl);
-      const next = [pl, ...playlists];
+      const next = [pl, ...playlistsRef.current];
+      playlistsRef.current = next;
       setPlaylists(next);
-      syncToCloud({ playlists: next });
+      await dbStore.putPlaylist(pl);
+      syncToCloud({ playlists: next, tracks: nextTracks });
       return pl;
     },
-    [playlists, syncToCloud],
+    [syncToCloud],
   );
 
   const renamePlaylist = useCallback(
     async (playlistId: string, name: string) => {
-      const next = playlists.map((p) =>
+      const next = playlistsRef.current.map((p) =>
         p.id === playlistId ? { ...p, name: name.trim() || p.name, updatedAt: Date.now() } : p,
       );
+      playlistsRef.current = next;
       setPlaylists(next);
       const target = next.find((p) => p.id === playlistId);
       if (target) await dbStore.putPlaylist(target);
       syncToCloud({ playlists: next });
     },
-    [playlists, syncToCloud],
+    [syncToCloud],
   );
 
   const duplicatePlaylist = useCallback(
     async (playlistId: string) => {
-      const src = playlists.find((p) => p.id === playlistId);
+      const src = playlistsRef.current.find((p) => p.id === playlistId);
       if (!src) return;
       const copy: Playlist = {
         ...src,
@@ -1338,55 +1387,65 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
         createdAt: Date.now(),
         updatedAt: Date.now(),
       };
-      await dbStore.putPlaylist(copy);
-      const next = [copy, ...playlists];
+      const next = [copy, ...playlistsRef.current];
+      playlistsRef.current = next;
       setPlaylists(next);
+      await dbStore.putPlaylist(copy);
       syncToCloud({ playlists: next });
     },
-    [playlists, syncToCloud],
+    [syncToCloud],
   );
 
   const deletePlaylist = useCallback(
     async (playlistId: string) => {
-      await dbStore.deletePlaylist(playlistId);
-      const next = playlists.filter((p) => p.id !== playlistId);
+      const next = playlistsRef.current.filter((p) => p.id !== playlistId);
+      playlistsRef.current = next;
       setPlaylists(next);
+      await dbStore.deletePlaylist(playlistId);
       syncToCloud({ playlists: next });
     },
-    [playlists, syncToCloud],
+    [syncToCloud],
   );
 
   const addTrackToPlaylist = useCallback(
     async (playlistId: string, item: Track | SearchResultItem) => {
-      const track = toTrack(item);
+      const itemId = "playCount" in item ? item.songId : item.videoId;
+      const track = toTrack(item, tracksRef.current.find((t) => t.songId === itemId));
+      const nextTracks = tracksRef.current.some((t) => t.songId === track.songId)
+        ? tracksRef.current
+        : [track, ...tracksRef.current];
+      tracksRef.current = nextTracks;
+      setTracks(nextTracks);
       await dbStore.upsertTrack(track);
-      setTracks((prev) => (prev.some((t) => t.songId === track.songId) ? prev : [track, ...prev]));
-      const next = playlists.map((p) => {
+
+      const next = playlistsRef.current.map((p) => {
         if (p.id !== playlistId) return p;
         if (p.trackIds.includes(track.songId)) return p;
         return { ...p, trackIds: [...p.trackIds, track.songId], updatedAt: Date.now() };
       });
+      playlistsRef.current = next;
       setPlaylists(next);
       const target = next.find((p) => p.id === playlistId);
       if (target) await dbStore.putPlaylist(target);
-      syncToCloud({ playlists: next });
+      syncToCloud({ playlists: next, tracks: nextTracks });
     },
-    [playlists, syncToCloud],
+    [syncToCloud],
   );
 
   const removeTrackFromPlaylist = useCallback(
     async (playlistId: string, songId: string) => {
-      const next = playlists.map((p) =>
+      const next = playlistsRef.current.map((p) =>
         p.id === playlistId
           ? { ...p, trackIds: p.trackIds.filter((id) => id !== songId), updatedAt: Date.now() }
           : p,
       );
+      playlistsRef.current = next;
       setPlaylists(next);
       const target = next.find((p) => p.id === playlistId);
       if (target) await dbStore.putPlaylist(target);
       syncToCloud({ playlists: next });
     },
-    [playlists, syncToCloud],
+    [syncToCloud],
   );
 
   const addSearchHistory = useCallback((query: string) => {
